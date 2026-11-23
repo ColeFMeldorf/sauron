@@ -1787,6 +1787,14 @@ class sauron_runner:
         key = "SUBSET" if subset_version else "CUTS"
         cuts = files_input.get(key, None)
         logging.debug(f"I found the following cuts for survey {survey} with subset_version={subset_version}: {cuts}")
+
+        # Cut-flow bookkeeping for the real/fake DATA_ALL datasets: {dataset_key: [(stage, N, N_spec_Ia), ...]}
+        cut_flow = {}
+        if not subset_version:
+            for i in range(n_datasets):
+                data_key = f"{survey}_DATA_ALL_{i+1}"
+                if datasets.get(data_key) is not None:
+                    cut_flow[data_key] = [("Before cuts", *self._cut_flow_counts(datasets[data_key]))]
         if cuts is not None:
             for col in list(cuts.keys()):
                 raw_spec = cuts[col]
@@ -1849,6 +1857,10 @@ class sauron_runner:
                         datasets[f"{survey}_DATA_ALL_{i+1}"].apply_cut(col, min_val, max_val)
                         after = datasets[f"{survey}_DATA_ALL_{i+1}"].total_counts
                         logging.debug(f"Applied cut to {survey}_DATA_ALL_{i+1}: before={before}, after={after} fraction_kept={after/before if before > 0 else 0}")
+                        if f"{survey}_DATA_ALL_{i+1}" in cut_flow:
+                            cut_flow[f"{survey}_DATA_ALL_{i+1}"].append(
+                                (f"{col} in [{min_val:g}, {max_val:g}]",
+                                 *self._cut_flow_counts(datasets[f"{survey}_DATA_ALL_{i+1}"])))
                     if datasets.get(f"{survey}_DATA_IA_{i+1}") is not None:
                         before = datasets[f"{survey}_DATA_IA_{i+1}"].total_counts
                         datasets[f"{survey}_DATA_IA_{i+1}"].apply_cut(col, min_val, max_val)
@@ -1858,6 +1870,63 @@ class sauron_runner:
                         logging.debug(f"Applying cuts to {survey}_DATA_CC_{i+1}, from {datasets[f'{survey}_DATA_CC_{i+1}'].total_counts} entries")
                         datasets[f"{survey}_DATA_CC_{i+1}"].apply_cut(col, min_val, max_val)
                         logging.debug(f"After cut, {datasets[f'{survey}_DATA_CC_{i+1}'].total_counts} entries remain")
+
+        for idx, (data_key, rows) in enumerate(cut_flow.items()):
+            self._print_cut_flow_table(survey, data_key, rows, verbose=(idx == 0))
+
+    @staticmethod
+    def _cut_flow_counts(dataset, mask=None):
+        """Return (N, N_spec_Ia) for a dataset, optionally restricted to a boolean mask over its rows.
+        N_spec_Ia is None if the dataset has no spectroscopic type info (see SPEC_IA_VALS in the config)."""
+        df = dataset.df if mask is None else dataset.df[mask]
+        spec_col = getattr(dataset, "spec_type_col", None)
+        if spec_col is None or spec_col not in df.columns:
+            return len(df), None
+        return len(df), int(df[spec_col].isin(dataset.spec_ia_vals).sum())
+
+    def _print_cut_flow_table(self, survey, data_key, rows, verbose=True):
+        """Append the redshift-range and SCONE stages (applied later, during the fit) to the cut-flow rows
+        and log a table of how many SNe (and spec-confirmed Ias) survive each stage."""
+        dataset = self.datasets[data_key]
+        rows = list(rows)
+
+        # Redshift range: not a df cut, but SNe outside the z bins never enter z_counts.
+        z_bins = self.fit_args_dict["z_bins"][survey]
+        z = dataset.df[dataset.z_col]
+        z_mask = (z >= z_bins[0]) & (z <= z_bins[-1])
+        rows.append((f"{dataset.z_col} in [{z_bins[0]:g}, {z_bins[-1]:g}] (fit z range)",
+                     *self._cut_flow_counts(dataset, z_mask)))
+
+        # SCONE threshold, as used by z_counts(prob_thresh=...) in the fit.
+        prob_thresh = None if self.args.cheat_cc else self.args.prob_thresh
+        if prob_thresh is not None and dataset.scone_col is not None:
+            scone_mask = z_mask & (dataset.prob_scone() > prob_thresh)
+            rows.append((f"{dataset.scone_col} > {prob_thresh:g} (fit)",
+                         *self._cut_flow_counts(dataset, scone_mask)))
+
+        n0, s0 = rows[0][1], rows[0][2]
+        have_spec = s0 is not None
+
+        def pct(n, ref):
+            return f"{100 * n / ref:.1f}%" if ref else "n/a"
+
+        table = []
+        prev_n, prev_s = n0, s0
+        for stage, n, s in rows:
+            entry = {"Stage": stage, "N lost": prev_n - n, "N remaining": n, "% remaining": pct(n, n0)}
+            if have_spec:
+                entry.update({"SpecIa lost": prev_s - s, "SpecIa remaining": s, "SpecIa % remaining": pct(s, s0)})
+            table.append(entry)
+            prev_n, prev_s = n, s
+        table_str = pd.DataFrame(table).to_string(index=False)
+
+        header = f"Cut flow for {data_key} (cumulative; % relative to before cuts)"
+        if not have_spec:
+            header += " [no spec-Ia column: set SPEC_IA_VALS under DATA_ALL in the config]"
+        if verbose:
+            logging.info(f"{header}\n{table_str}")
+        else:
+            logging.debug(f"{header}\n{table_str}")
 
     def perform_sanity_checks(self, survey):
         """Perform sanity checks on the datasets and fit arguments."""
