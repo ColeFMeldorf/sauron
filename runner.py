@@ -529,9 +529,13 @@ class sauron_runner:
             file_paths[key] = [str(p) for p in (paths if isinstance(paths, list) else [paths])]
             named = sorted({int(m.group(1)) for p in file_paths[key]
                             for m in [_FITOPT_TOKEN.search(os.path.basename(p))] if m})
-            if named and named != fiducials:
-                logging.warning(f"{survey} {key} paths name fitopt(s) {named} but FIDUCIAL_FITOPT is {fiducials}; "
-                                "fitopt checks use the paths with the fitopt number swapped.")
+            mismatched = sorted(set(named) - set(fiducials))
+            if mismatched:
+                raise ValueError(
+                    f"{survey} {key} PATH names FITOPT(s) {[f'FITOPT{n:03d}' for n in mismatched]} but "
+                    f"FIDUCIAL_FITOPT is {fiducials} in config file {config_name}. The SIM/DATA paths must point "
+                    "at the fiducial FITOPT files; fix either the paths or FIDUCIAL_FITOPT."
+                )
 
         # Systematics
         raw_sys = fit_options["SYSTEMATIC_FITOPTS"]

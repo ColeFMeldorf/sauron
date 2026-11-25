@@ -1474,6 +1474,11 @@ def _make_fitopt_files(root, name, fitopts, n_realizations=1):
     return paths
 
 
+def _at_fitopt(paths, fitopt):
+    """Point every path in a {key: [paths]} dict at FITOPTnnn instead of FITOPT000."""
+    return {k: [p.replace("FITOPT000", f"FITOPT{fitopt:03d}") for p in v] for k, v in paths.items()}
+
+
 def _fitopt_survey_dict(paths, systematic=None, fiducial=None):
     survey_dict = {"FIT_OPTIONS": {"RATE_FUNC": "power_law"}}
     if systematic is not None:
@@ -1540,7 +1545,7 @@ def test_parse_fitopt_options(tmp_path):
     assert fid == [0, 2] and sys == [1, 3]
 
     # Combined SIM_ALL / DATA_ALL layout
-    fid, sys = runner.parse_fitopt_options(_fitopt_survey_dict(combined, "ALL", 1), "DES")
+    fid, sys = runner.parse_fitopt_options(_fitopt_survey_dict(_at_fitopt(combined, 1), "ALL", 1), "DES")
     assert fid == [1] and sys == [0, 2, 3]
     assert set(runner.fit_args_dict["fitopt_paths"]["DES"][1]) == {"SIM_ALL", "DATA_ALL"}
 
@@ -1552,7 +1557,7 @@ def test_parse_fitopt_options(tmp_path):
 
     # A missing fiducial file also fails
     with pytest.raises(FileNotFoundError, match="FITOPT003"):
-        runner.parse_fitopt_options(_fitopt_survey_dict(sep, "NONE", 3), "DES")
+        runner.parse_fitopt_options(_fitopt_survey_dict(_at_fitopt(sep, 3), "NONE", 3), "DES")
     # A fitopt that doesn't exist anywhere fails
     with pytest.raises(FileNotFoundError, match="FITOPT007"):
         runner.parse_fitopt_options(_fitopt_survey_dict(sep, 7, 0), "DES")
@@ -1568,6 +1573,13 @@ def test_parse_fitopt_options(tmp_path):
     # A systematic can't also be the fiducial
     with pytest.raises(ValueError, match="both FIDUCIAL_FITOPT and SYSTEMATIC_FITOPTS"):
         runner.parse_fitopt_options(_fitopt_survey_dict(sep, "0,1", 0), "DES")
+
+    # The paths must name the fiducial fitopt
+    with pytest.raises(ValueError, match="names FITOPT\\(s\\) \\['FITOPT000'\\] but FIDUCIAL_FITOPT is \\[1\\]"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(combined, "ALL", 1), "DES")
+    mixed = dict(sep, SIM_CC=_at_fitopt({"SIM_CC": sep["SIM_CC"]}, 1)["SIM_CC"])
+    with pytest.raises(ValueError, match="SIM_CC PATH names FITOPT\\(s\\) \\['FITOPT001'\\]"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(mixed, "NONE", 0), "DES")
 
     # Need both sim and data entries
     with pytest.raises(ValueError, match="at least one SIM_\\* and one DATA_\\*"):
