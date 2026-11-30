@@ -168,6 +168,35 @@ def _fitopt_path(path, fitopt):
     return os.path.join(head, _FITOPT_TOKEN.sub(f"FITOPT{fitopt:03d}", tail))
 
 
+def _fitopt_label(fitopt):
+    """Name used in logs/errors: FITOPTnnn for a numbered fitopt, the label itself for a path-based one."""
+    if isinstance(fitopt, (int, np.integer)):
+        return f"FITOPT{int(fitopt):03d}"
+    return str(fitopt)
+
+
+def _split_systematic_fitopts(value, survey):
+    """Split a SYSTEMATIC_FITOPTS value (not ALL/NONE) into (numbers, path_entries).
+
+    Numbered items (int, "001", "1,3") go through _parse_fitopt_list. Mapping items give a path-based
+    systematic: {NAME: optional label, <SIM/DATA key>: path or list of paths, ...}.
+    """
+    if isinstance(value, dict):
+        items = [value]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        items = None
+    if items is None:
+        return _parse_fitopt_list(value, "SYSTEMATIC_FITOPTS", survey), []
+    entries = [item for item in items if isinstance(item, dict)]
+    numbers = [item for item in items if not isinstance(item, dict)]
+    if not entries and not numbers:
+        raise ValueError(f"SYSTEMATIC_FITOPTS for survey {survey} is empty; give at least one fitopt.")
+    numbers = _parse_fitopt_list(numbers, "SYSTEMATIC_FITOPTS", survey) if numbers else []
+    return numbers, entries
+
+
 def _fitopt_file_exists(path):
     """True if the path exists, or (for a path with wildcards) if the glob matches anything."""
     if glob.has_magic(path):
@@ -487,12 +516,21 @@ class sauron_runner:
           SYSTEMATIC_FITOPTS : ALL  -> every fitopt that exists for all SIM_* and DATA_* files, minus the fiducial(s)
                                NONE -> no systematic fitopts
                                a number or list of numbers (e.g. 1, "1,3", [1, 3]) -> FITOPT001, FITOPT003
-        Every requested fitopt must exist for every SIM_* and DATA_* file of the survey (whether those are
-        SIM_ALL/DATA_ALL or SIM_IA/SIM_CC/DATA_IA/DATA_CC). Other fitopts are found by swapping the FITOPTnnn
-        token in each configured path.
+                               a list may also hold path-based systematics, from any folder, as mappings
+                               giving a path (or list of paths) for every SIM_*/DATA_* key, plus an optional NAME:
+                                 SYSTEMATIC_FITOPTS:
+                                   - 2
+                                   - NAME: SDSSFIT2_F001
+                                     SIM_ALL: /path/to/MERGE_SDSSFIT2_SIM/.../FITOPT001.FITRES.gz
+                                     DATA_ALL: /path/to/MERGE_SDSSFIT2_DATA/.../FITOPT001.FITRES.gz
+                               Without NAME a path-based systematic is labelled PATH1, PATH2, ...
+        Every requested numbered fitopt must exist for every SIM_* and DATA_* file of the survey (whether those
+        are SIM_ALL/DATA_ALL or SIM_IA/SIM_CC/DATA_IA/DATA_CC). Numbered fitopts are found by swapping the
+        FITOPTnnn token in each configured path; path-based ones use their paths as given.
 
         Fills fit_args_dict["fiducial_fitopts"][survey], fit_args_dict["systematic_fitopts"][survey] and
-        fit_args_dict["fitopt_paths"][survey] = {fitopt: {file_key: [paths]}}.
+        fit_args_dict["fitopt_paths"][survey] = {fitopt: {file_key: [paths]}}, where fitopt is the number, or
+        the label of a path-based systematic.
         """
         fit_options = survey_dict.get("FIT_OPTIONS") or {}
         config_name = getattr(self.args, "config", None)
@@ -539,6 +577,7 @@ class sauron_runner:
 
         # Systematics
         raw_sys = fit_options["SYSTEMATIC_FITOPTS"]
+        path_entries = []
         if isinstance(raw_sys, str) and raw_sys.strip().upper() == "NONE":
             systematics = []
         elif isinstance(raw_sys, str) and raw_sys.strip().upper() == "ALL":
@@ -554,7 +593,7 @@ class sauron_runner:
                 common = set()
             systematics = sorted(common - set(fiducials))
         else:
-            systematics = _parse_fitopt_list(raw_sys, "SYSTEMATIC_FITOPTS", survey)
+            systematics, path_entries = _split_systematic_fitopts(raw_sys, survey)
             overlap = sorted(set(systematics) & set(fiducials))
             if overlap:
                 raise ValueError(f"Fitopt(s) {overlap} for survey {survey} are listed as both FIDUCIAL_FITOPT "
@@ -563,6 +602,34 @@ class sauron_runner:
         # Check that every requested fitopt exists for every SIM/DATA file.
         fitopt_paths = {}
         problems = []
+
+        # Path-based systematics: paths given directly for each SIM/DATA key.
+        path_labels = []
+        for i, entry in enumerate(path_entries, start=1):
+            entry = dict(entry)
+            label = str(entry.pop("NAME", f"PATH{i}")).strip()
+            if label == "" or label in path_labels:
+                raise ValueError(f"Path-based SYSTEMATIC_FITOPTS for survey {survey} need distinct, non-empty "
+                                 f"NAMEs; got {label!r} more than once or empty.")
+            missing = sorted(set(file_paths) - set(entry))
+            unknown = sorted(set(entry) - set(file_paths))
+            if missing or unknown:
+                raise ValueError(
+                    f"Path-based systematic {label} for survey {survey} must give a path for exactly the SIM/DATA "
+                    f"entries {sorted(file_paths)} (plus an optional NAME); missing {missing}, unexpected {unknown}."
+                )
+            fitopt_paths[label] = {}
+            for key, paths in entry.items():
+                paths = [str(p) for p in (paths if isinstance(paths, list) else [paths])]
+                if len(paths) == 0:
+                    problems.append(f"{label} {key}: no path given")
+                for path in paths:
+                    if not _fitopt_file_exists(path):
+                        problems.append(f"{label} {key}: {path}")
+                fitopt_paths[label][key] = paths
+            path_labels.append(label)
+
+        # Numbered fitopts: swap the FITOPTnnn token in each configured path.
         for fitopt in fiducials + systematics:
             fitopt_paths[fitopt] = {}
             for key, paths in file_paths.items():
@@ -575,10 +642,11 @@ class sauron_runner:
                                             f"as is for fiducial fitopt {fitopt}.")
                             new_path = path
                         else:
-                            problems.append(f"FITOPT{fitopt:03d} {key}: path has no FITOPTnnn token to swap: {path}")
+                            problems.append(f"{_fitopt_label(fitopt)} {key}: path has no FITOPTnnn token to swap: "
+                                            f"{path}")
                             continue
                     if not _fitopt_file_exists(new_path):
-                        problems.append(f"FITOPT{fitopt:03d} {key}: {new_path}")
+                        problems.append(f"{_fitopt_label(fitopt)} {key}: {new_path}")
                     resolved.append(new_path)
                 fitopt_paths[fitopt][key] = resolved
         if problems:
@@ -587,6 +655,7 @@ class sauron_runner:
                 + "\n  ".join(problems)
             )
 
+        systematics = systematics + path_labels
         logging.info(f"{survey}: fiducial fitopt(s) {fiducials}, systematic fitopt(s) {systematics}")
         self.fit_args_dict["fiducial_fitopts"][survey] = fiducials
         self.fit_args_dict["systematic_fitopts"][survey] = systematics
@@ -1940,11 +2009,11 @@ class sauron_runner:
         for key in survey_dict:
             if ("SIM" in key or "DATA" in key) and isinstance(survey_dict[key], dict) \
                     and key not in self.fit_args_dict["fitopt_paths"][survey][fitopt]:
-                logging.warning(f"{survey} {key} has no per-fitopt paths (DIR-based input?); FITOPT{fitopt:03d} "
+                logging.warning(f"{survey} {key} has no per-fitopt paths (DIR-based input?); {_fitopt_label(fitopt)} "
                                 "reuses the configured files for it.")
 
         dumps = {k: v for k, v in self.datasets.items() if k.startswith(f"{survey}_DUMP_")}
-        logging.info(f"Loading FITOPT{fitopt:03d} datasets for {survey}")
+        logging.info(f"Loading {_fitopt_label(fitopt)} datasets for {survey}")
         fitopt_datasets = self._load_survey_datasets(survey, survey_dict, dump_datasets=dumps, record=False)
 
         n_datasets = self.fit_args_dict["n_datasets"][survey]
@@ -1952,7 +2021,7 @@ class sauron_runner:
                    for m in [re.fullmatch(rf"{re.escape(survey)}_DATA_(?:ALL|IA)_(\d+)", k)] if m}
         fitopt_n = len(indices)
         if fitopt_n != n_datasets:
-            raise ValueError(f"FITOPT{fitopt:03d} for {survey} has {fitopt_n} data realizations but the main analysis "
+            raise ValueError(f"{_fitopt_label(fitopt)} for {survey} has {fitopt_n} data realizations but the main analysis "
                              f"has {n_datasets}.")
 
         saved_datasets = self.datasets
@@ -2019,7 +2088,7 @@ class sauron_runner:
                 frame_correction = fiducial["D"] / shifted["D"]
             bad = ~np.isfinite(frame_correction)
             if np.any(bad):
-                logging.warning(f"FITOPT{fitopt:03d} for {survey}: zero efficiency in bins {np.where(bad)[0]}; "
+                logging.warning(f"{_fitopt_label(fitopt)} for {survey}: zero efficiency in bins {np.where(bad)[0]}; "
                                 "setting their delta to 0.")
             per_index = []
             for n_k, n_fid in zip(shifted["n_data"], fiducial["n_data"]):
@@ -2029,7 +2098,7 @@ class sauron_runner:
             delta_k = np.mean(per_index, axis=0)
             deltas[fitopt] = delta_k
             cov += np.outer(delta_k, delta_k)
-            logging.info(f"FITOPT{fitopt:03d} delta counts per bin for {survey}: {delta_k}")
+            logging.info(f"{_fitopt_label(fitopt)} delta counts per bin for {survey}: {delta_k}")
 
         self.fit_args_dict["fitopt_delta_counts"][survey] = deltas
         return cov

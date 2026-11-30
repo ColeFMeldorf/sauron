@@ -932,7 +932,7 @@ def test_coverage_SDSS_plus_DES():
     if os.path.exists(outpath):
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
-    config_path = pathlib.Path(__file__).parent / "test_configs/test_config_SDSS_DES_coverage.yml"
+    config_path = "/home/colefmeldorf/sauron/config_files/config_SDSS_uband_DES_SDSSMATCH_coverage.yml"
     cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
     _run_cmd(cmd)
     df = pd.read_csv(outpath)
@@ -1597,6 +1597,60 @@ def test_parse_fitopt_options_wildcard_path(tmp_path):
 
     runner = sauron_runner(SimpleNamespace(config=None, cheat_cc=False))
     assert runner.parse_fitopt_options(_fitopt_survey_dict(paths, "ALL", 0), "DES")[1] == [1]
+
+
+def test_parse_fitopt_options_path_systematics(tmp_path):
+    """Path-based SYSTEMATIC_FITOPTS entries take their files from any folder, alongside numbered ones."""
+    from runner import sauron_runner
+
+    paths = {"SIM_ALL": _make_fitopt_files(tmp_path / "fit1", "SIM_ALL", [0, 1]),
+             "DATA_ALL": _make_fitopt_files(tmp_path / "fit1", "DATA_ALL", [0, 1], n_realizations=2)}
+    other_sim = _make_fitopt_files(tmp_path / "fit2", "SIM_ALL", [3])
+    other_data = _make_fitopt_files(tmp_path / "fit2", "DATA_ALL", [3], n_realizations=2)
+    other_sim = [p.replace("FITOPT000", "FITOPT003") for p in other_sim]
+    other_data = [p.replace("FITOPT000", "FITOPT003") for p in other_data]
+    runner = sauron_runner(SimpleNamespace(config=None, cheat_cc=False))
+
+    # Mixed numbered + named path entry + unnamed path entry
+    named = {"NAME": "FIT2_F003", "SIM_ALL": other_sim[0], "DATA_ALL": other_data}
+    unnamed = {"SIM_ALL": other_sim[0], "DATA_ALL": other_data}
+    fid, sys = runner.parse_fitopt_options(_fitopt_survey_dict(paths, [1, named, unnamed], 0), "DES")
+    assert fid == [0] and sys == [1, "FIT2_F003", "PATH2"]
+    fp = runner.fit_args_dict["fitopt_paths"]["DES"]
+    assert fp["FIT2_F003"] == {"SIM_ALL": [other_sim[0]], "DATA_ALL": other_data}
+    assert fp[1]["SIM_ALL"][0].endswith("FITOPT001.FITRES.gz")
+
+    # A single mapping (not in a list) works too
+    assert runner.parse_fitopt_options(_fitopt_survey_dict(paths, named, 0), "DES")[1] == ["FIT2_F003"]
+
+    # Every SIM/DATA key must be given, and nothing else
+    with pytest.raises(ValueError, match="missing \\['DATA_ALL'\\]"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(paths, [{"SIM_ALL": other_sim[0]}], 0), "DES")
+    with pytest.raises(ValueError, match="unexpected \\['SIM_IA'\\]"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(paths, [{**unnamed, "SIM_IA": other_sim[0]}], 0), "DES")
+    # Duplicate names
+    with pytest.raises(ValueError, match="distinct"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(paths, [named, named], 0), "DES")
+    # Missing file
+    with pytest.raises(FileNotFoundError, match="FIT2_F003 DATA_ALL"):
+        runner.parse_fitopt_options(
+            _fitopt_survey_dict(paths, [{**named, "DATA_ALL": str(tmp_path / "nope.FITRES.gz")}], 0), "DES")
+
+
+def test_fitopt_covariance_path_systematic(tmp_path):
+    """A path-based systematic pointing at the same files as the fiducial gives zero covariance."""
+    import yaml
+    config_path = _fitopt_test_config(tmp_path)
+    config = yaml.safe_load(open(config_path))
+    des = config["DES"]
+    des["FIT_OPTIONS"]["SYSTEMATIC_FITOPTS"] = [
+        {"NAME": "SAME", **{k: des[k]["PATH"] for k in ["SIM_IA", "SIM_CC", "DATA_IA", "DATA_CC"]}}]
+    config_path.write_text(yaml.safe_dump(config))
+    runner = _fitopt_runner(config_path)
+
+    cov = runner.calculate_fitopt_covariance("DES", PROB_THRESH=0.5)
+    np.testing.assert_allclose(runner.fit_args_dict["fitopt_delta_counts"]["DES"]["SAME"], 0, atol=1e-8)
+    np.testing.assert_allclose(cov, 0, atol=1e-8)
 
 
 def test_unpack_dataframes_requires_fitopt_keys(tmp_path):
