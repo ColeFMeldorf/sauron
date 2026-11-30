@@ -122,6 +122,32 @@ default_bounds_dictionary = {
 }
 
 
+def _numerical_hessian(f, x, args=(), step=1e-3):
+    """Central-difference Hessian of the scalar function f at x.
+
+    Used for the fit covariance instead of BFGS's hess_inv, which is a path-dependent approximation and is not
+    reproducible run to run. x should be in the scaled (order-1) fit space, so one relative step suits all params.
+    """
+    x = np.asarray(x, dtype=float)
+    n = x.size
+    h = step * np.maximum(np.abs(x), 1.0)
+    f0 = f(x, *args)
+    H = np.empty((n, n))
+    for i in range(n):
+        ei = np.zeros(n)
+        ei[i] = h[i]
+        H[i, i] = (f(x + ei, *args) - 2 * f0 + f(x - ei, *args)) / h[i] ** 2
+        for j in range(i + 1, n):
+            ej = np.zeros(n)
+            ej[j] = h[j]
+            H[i, j] = H[j, i] = (f(x + ei + ej, *args) - f(x + ei - ej, *args)
+                                 - f(x - ei + ej, *args) + f(x - ei - ej, *args)) / (4 * h[i] * h[j])
+    if np.any(np.linalg.eigvalsh(H) <= 0):
+        logging.warning(f"Numerical Hessian of chi2 is not positive definite at x={x} (eigenvalues "
+                        f"{np.linalg.eigvalsh(H)}); the fit may not be at a minimum and its errors are unreliable.")
+    return H
+
+
 # ----------------------------------------------------------------------------------------------------
 # FITOPT helpers. A Pippin output path names one fitopt (e.g. .../FITOPT001.FITRES.gz); the other fitopts
 # live in the same directory and differ only in that number.
@@ -542,6 +568,10 @@ class sauron_runner:
             )
 
         fiducials = _parse_fitopt_list(fit_options["FIDUCIAL_FITOPT"], "FIDUCIAL_FITOPT", survey)
+        # With no FITOPT systematics, no path is ever rebuilt from a FITOPT number, so the SIM/DATA paths are used
+        # exactly as written and need not share the fiducial's number (e.g. sim and data from different Pippin runs).
+        raw_sys_option = fit_options["SYSTEMATIC_FITOPTS"]
+        no_fitopt_systematics = isinstance(raw_sys_option, str) and raw_sys_option.strip().upper() == "NONE"
 
         # Gather the SIM_* and DATA_* paths (DUMP files have no fitopts).
         file_keys = [key for key in survey_dict
@@ -568,7 +598,11 @@ class sauron_runner:
             named = sorted({int(m.group(1)) for p in file_paths[key]
                             for m in [_FITOPT_TOKEN.search(os.path.basename(p))] if m})
             mismatched = sorted(set(named) - set(fiducials))
-            if mismatched:
+            if mismatched and no_fitopt_systematics:
+                logging.info(f"{survey} {key} PATH names FITOPT(s) {[f'FITOPT{n:03d}' for n in mismatched]}, not "
+                             f"FIDUCIAL_FITOPT {fiducials}; using the paths as written since SYSTEMATIC_FITOPTS "
+                             "is NONE.")
+            elif mismatched:
                 raise ValueError(
                     f"{survey} {key} PATH names FITOPT(s) {[f'FITOPT{n:03d}' for n in mismatched]} but "
                     f"FIDUCIAL_FITOPT is {fiducials} in config file {config_name}. The SIM/DATA paths must point "
@@ -635,7 +669,7 @@ class sauron_runner:
             for key, paths in file_paths.items():
                 resolved = []
                 for path in paths:
-                    new_path = _fitopt_path(path, fitopt)
+                    new_path = path if no_fitopt_systematics else _fitopt_path(path, fitopt)
                     if new_path is None:
                         if fitopt in fiducials:
                             logging.warning(f"{survey} {key} path {path} has no FITOPTnnn in its name; using it "
@@ -1085,7 +1119,9 @@ class sauron_runner:
 
 
         # This calculation of cov matrix is only valid if minimizing chi2
-        cov_x = result.hess_inv * 2 * scales[:, np.newaxis] * scales[np.newaxis, :]
+        H = _numerical_hessian(scaled_chi2, result.x, args=(null_counts, f_norms, z_centers, eff_ij,
+                               n_data, self.rate_function, self.x0, cov_sys))
+        cov_x = 2 * np.linalg.inv(H) * scales[:, np.newaxis] * scales[np.newaxis, :]
         logging.debug(f"Standard errors: {np.sqrt(np.diag(cov_x))}")
         chi_squared = result.fun
         logging.debug(f"chi_squared minimize: {chi_squared}")
@@ -1102,7 +1138,9 @@ class sauron_runner:
                 )
         no_sys_fit_params = no_sys_result.x * scales
         logging.debug(f"Minimize Result without sys cov: {no_sys_fit_params}")
-        no_sys_cov_x = no_sys_result.hess_inv * 2 * scales[:, np.newaxis] * scales[np.newaxis, :]
+        H_no_sys = _numerical_hessian(scaled_chi2, no_sys_result.x, args=(null_counts, f_norms, z_centers, eff_ij,
+                                      n_data, self.rate_function, self.x0, None))
+        no_sys_cov_x = 2 * np.linalg.inv(H_no_sys) * scales[:, np.newaxis] * scales[np.newaxis, :]
         logging.debug(f"Standard errors without sys cov: {np.sqrt(np.diag(no_sys_cov_x))}")
         no_sys_chi_squared = no_sys_result.fun
         logging.debug(f"chi_squared minimize without sys cov: {no_sys_chi_squared}")

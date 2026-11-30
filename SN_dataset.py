@@ -296,7 +296,9 @@ class SN_dataset:
             # note that since I have to fully open the fits file, this does not save memory like it does for CSVs.
             with fits.open(path) as hdul:
                 fits_data = hdul[1].data
-            dataframe = pd.DataFrame(np.array(fits_data))
+            # FITS columns are big-endian; convert to native byte order, which pandas >= 3 requires.
+            fits_array = np.array(fits_data)
+            dataframe = pd.DataFrame(fits_array.astype(fits_array.dtype.newbyteorder("=")))
             dataframe = dataframe[:nrows] if nrows is not None else dataframe
             if usecols is not None:
                 dataframe = dataframe[usecols]
