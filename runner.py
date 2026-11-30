@@ -168,6 +168,35 @@ def _fitopt_path(path, fitopt):
     return os.path.join(head, _FITOPT_TOKEN.sub(f"FITOPT{fitopt:03d}", tail))
 
 
+def _fitopt_label(fitopt):
+    """Name used in logs/errors: FITOPTnnn for a numbered fitopt, the label itself for a path-based one."""
+    if isinstance(fitopt, (int, np.integer)):
+        return f"FITOPT{int(fitopt):03d}"
+    return str(fitopt)
+
+
+def _split_systematic_fitopts(value, survey):
+    """Split a SYSTEMATIC_FITOPTS value (not ALL/NONE) into (numbers, path_entries).
+
+    Numbered items (int, "001", "1,3") go through _parse_fitopt_list. Mapping items give a path-based
+    systematic: {NAME: optional label, <SIM/DATA key>: path or list of paths, ...}.
+    """
+    if isinstance(value, dict):
+        items = [value]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        items = None
+    if items is None:
+        return _parse_fitopt_list(value, "SYSTEMATIC_FITOPTS", survey), []
+    entries = [item for item in items if isinstance(item, dict)]
+    numbers = [item for item in items if not isinstance(item, dict)]
+    if not entries and not numbers:
+        raise ValueError(f"SYSTEMATIC_FITOPTS for survey {survey} is empty; give at least one fitopt.")
+    numbers = _parse_fitopt_list(numbers, "SYSTEMATIC_FITOPTS", survey) if numbers else []
+    return numbers, entries
+
+
 def _fitopt_file_exists(path):
     """True if the path exists, or (for a path with wildcards) if the glob matches anything."""
     if glob.has_magic(path):
@@ -487,12 +516,21 @@ class sauron_runner:
           SYSTEMATIC_FITOPTS : ALL  -> every fitopt that exists for all SIM_* and DATA_* files, minus the fiducial(s)
                                NONE -> no systematic fitopts
                                a number or list of numbers (e.g. 1, "1,3", [1, 3]) -> FITOPT001, FITOPT003
-        Every requested fitopt must exist for every SIM_* and DATA_* file of the survey (whether those are
-        SIM_ALL/DATA_ALL or SIM_IA/SIM_CC/DATA_IA/DATA_CC). Other fitopts are found by swapping the FITOPTnnn
-        token in each configured path.
+                               a list may also hold path-based systematics, from any folder, as mappings
+                               giving a path (or list of paths) for every SIM_*/DATA_* key, plus an optional NAME:
+                                 SYSTEMATIC_FITOPTS:
+                                   - 2
+                                   - NAME: SDSSFIT2_F001
+                                     SIM_ALL: /path/to/MERGE_SDSSFIT2_SIM/.../FITOPT001.FITRES.gz
+                                     DATA_ALL: /path/to/MERGE_SDSSFIT2_DATA/.../FITOPT001.FITRES.gz
+                               Without NAME a path-based systematic is labelled PATH1, PATH2, ...
+        Every requested numbered fitopt must exist for every SIM_* and DATA_* file of the survey (whether those
+        are SIM_ALL/DATA_ALL or SIM_IA/SIM_CC/DATA_IA/DATA_CC). Numbered fitopts are found by swapping the
+        FITOPTnnn token in each configured path; path-based ones use their paths as given.
 
         Fills fit_args_dict["fiducial_fitopts"][survey], fit_args_dict["systematic_fitopts"][survey] and
-        fit_args_dict["fitopt_paths"][survey] = {fitopt: {file_key: [paths]}}.
+        fit_args_dict["fitopt_paths"][survey] = {fitopt: {file_key: [paths]}}, where fitopt is the number, or
+        the label of a path-based systematic.
         """
         fit_options = survey_dict.get("FIT_OPTIONS") or {}
         config_name = getattr(self.args, "config", None)
@@ -535,6 +573,7 @@ class sauron_runner:
 
         # Systematics
         raw_sys = fit_options["SYSTEMATIC_FITOPTS"]
+        path_entries = []
         if isinstance(raw_sys, str) and raw_sys.strip().upper() == "NONE":
             systematics = []
         elif isinstance(raw_sys, str) and raw_sys.strip().upper() == "ALL":
@@ -550,7 +589,7 @@ class sauron_runner:
                 common = set()
             systematics = sorted(common - set(fiducials))
         else:
-            systematics = _parse_fitopt_list(raw_sys, "SYSTEMATIC_FITOPTS", survey)
+            systematics, path_entries = _split_systematic_fitopts(raw_sys, survey)
             overlap = sorted(set(systematics) & set(fiducials))
             if overlap:
                 raise ValueError(f"Fitopt(s) {overlap} for survey {survey} are listed as both FIDUCIAL_FITOPT "
@@ -559,6 +598,34 @@ class sauron_runner:
         # Check that every requested fitopt exists for every SIM/DATA file.
         fitopt_paths = {}
         problems = []
+
+        # Path-based systematics: paths given directly for each SIM/DATA key.
+        path_labels = []
+        for i, entry in enumerate(path_entries, start=1):
+            entry = dict(entry)
+            label = str(entry.pop("NAME", f"PATH{i}")).strip()
+            if label == "" or label in path_labels:
+                raise ValueError(f"Path-based SYSTEMATIC_FITOPTS for survey {survey} need distinct, non-empty "
+                                 f"NAMEs; got {label!r} more than once or empty.")
+            missing = sorted(set(file_paths) - set(entry))
+            unknown = sorted(set(entry) - set(file_paths))
+            if missing or unknown:
+                raise ValueError(
+                    f"Path-based systematic {label} for survey {survey} must give a path for exactly the SIM/DATA "
+                    f"entries {sorted(file_paths)} (plus an optional NAME); missing {missing}, unexpected {unknown}."
+                )
+            fitopt_paths[label] = {}
+            for key, paths in entry.items():
+                paths = [str(p) for p in (paths if isinstance(paths, list) else [paths])]
+                if len(paths) == 0:
+                    problems.append(f"{label} {key}: no path given")
+                for path in paths:
+                    if not _fitopt_file_exists(path):
+                        problems.append(f"{label} {key}: {path}")
+                fitopt_paths[label][key] = paths
+            path_labels.append(label)
+
+        # Numbered fitopts: swap the FITOPTnnn token in each configured path.
         for fitopt in fiducials + systematics:
             fitopt_paths[fitopt] = {}
             for key, paths in file_paths.items():
@@ -571,10 +638,11 @@ class sauron_runner:
                                             f"as is for fiducial fitopt {fitopt}.")
                             new_path = path
                         else:
-                            problems.append(f"FITOPT{fitopt:03d} {key}: path has no FITOPTnnn token to swap: {path}")
+                            problems.append(f"{_fitopt_label(fitopt)} {key}: path has no FITOPTnnn token to swap: "
+                                            f"{path}")
                             continue
                     if not _fitopt_file_exists(new_path):
-                        problems.append(f"FITOPT{fitopt:03d} {key}: {new_path}")
+                        problems.append(f"{_fitopt_label(fitopt)} {key}: {new_path}")
                     resolved.append(new_path)
                 fitopt_paths[fitopt][key] = resolved
         if problems:
@@ -583,6 +651,7 @@ class sauron_runner:
                 + "\n  ".join(problems)
             )
 
+        systematics = systematics + path_labels
         logging.info(f"{survey}: fiducial fitopt(s) {fiducials}, systematic fitopt(s) {systematics}")
         self.fit_args_dict["fiducial_fitopts"][survey] = fiducials
         self.fit_args_dict["systematic_fitopts"][survey] = systematics
@@ -1258,94 +1327,7 @@ class sauron_runner:
         cheat = self.args.cheat_cc
         method = "scone_cut"
         if not cheat and datasets.get(f"{survey}_DUMP_CC") is not None:
-            if method == "Lasker":
-                IA_frac = (datasets[f"{survey}_SIM_IA"].z_counts(z_bins, prob_thresh=PROB_THRESH) /
-                           datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=PROB_THRESH))
-                logging.debug(f"Simulated IA counts {datasets[f"{survey}_SIM_IA"].z_counts(z_bins, prob_thresh=PROB_THRESH)}")
-                logging.debug(f"Simulated ALL counts {datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=PROB_THRESH)}")
-
-
-                N_data = np.sum(datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins))
-                logging.debug("Total N_data before CC contamination: "
-                              f"{datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins)}")
-                n_data = np.sum(datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, prob_thresh=PROB_THRESH))
-
-                N_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins)
-                n_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, prob_thresh=PROB_THRESH)
-
-                dataset = datasets[f"{survey}_DATA_ALL_{index}"].df
-
-
-
-
-                R = n_data / N_data
-
-                # N_IA_sim = np.sum(datasets[f"{survey}_SIM_IA"].z_counts(z_bins))
-                # n_IA_sim = np.sum(datasets[f"{survey}_SIM_IA"].z_counts(z_bins, prob_thresh=PROB_THRESH))
-
-                N_IA_sim = datasets[f"{survey}_SIM_IA"].z_counts(z_bins)
-                n_IA_sim = datasets[f"{survey}_SIM_IA"].z_counts(z_bins, prob_thresh=PROB_THRESH)
-
-
-
-                # N_CC_sim = np.sum(datasets[f"{survey}_SIM_CC"].z_counts(z_bins))
-                # n_CC_sim = np.sum(datasets[f"{survey}_SIM_CC"].z_counts(z_bins, prob_thresh=PROB_THRESH))
-
-                N_CC_sim = datasets[f"{survey}_SIM_CC"].z_counts(z_bins)
-                n_CC_sim = datasets[f"{survey}_SIM_CC"].z_counts(z_bins, prob_thresh=PROB_THRESH)
-
-                # These lines below are debug and should be removed
-                true_IAs_data = dataset[dataset["TYPE"].isin([101, 111])]
-                true_CCs_data = dataset[~dataset["TYPE"].isin([101, 111])] # I need to confirm these are the right types
-                # for c in true_IAs_data.columns:
-                #    logging.debug(c)
-                true_IAs_data = true_IAs_data[true_IAs_data["PROB_SCONE"] >= PROB_THRESH]
-                true_CCs_data = true_CCs_data[true_CCs_data["PROB_SCONE"] >= PROB_THRESH]
-
-                true_IAs_data = np.histogram(true_IAs_data["zHD"], bins=z_bins, weights=None)[0]
-                true_CCs_data = np.histogram(true_CCs_data["zHD"], bins=z_bins, weights=None)[0]
-                logging.debug(f"True IA counts in data: {true_IAs_data}")
-                logging.debug(f"True CC counts in data: {true_CCs_data}")
-                logging.debug(f"True IA fraction in data: {true_IAs_data / (true_IAs_data + true_CCs_data)}")
-                logging.debug(f"True scaling: {true_CCs_data / (0.02 * np.sum(N_CC_sim))}")
-
-                logging.debug(f"Calculated R: {R}")
-                logging.debug(f"N_IA_sim: {N_IA_sim}, n_IA_sim: {n_IA_sim}")
-                logging.debug(f"N_CC_sim: {N_CC_sim}, n_CC_sim: {n_CC_sim}")
-                S = (R * N_IA_sim - n_IA_sim) / (n_CC_sim - R * N_CC_sim)
-                logging.debug(f"Calculated contamination scaling S: {S}")
-                logging.debug(f"CC_frac before rescaling: {1 - IA_frac}")
-                CC_frac = (1 - IA_frac) * S
-                logging.debug(f"Calculated CC fraction after rescaling: {CC_frac}")
-                IA_frac = np.nan_to_num(1 - CC_frac)
-                logging.debug(f"Calculated IA fraction after contamination: {IA_frac}")
-                logging.debug(f"True IA fraction in data: {true_IAs_data / (true_IAs_data + true_CCs_data)}")
-
-                inverse_Ia_reduction_Fraction = N_IA_sim / n_IA_sim
-
-                n_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, prob_thresh=PROB_THRESH) * IA_frac *\
-                    inverse_Ia_reduction_Fraction
-
-                if debug:
-                    plt.clf()
-                    plt.subplot(1, 2, 1)
-                    plt.plot(CC_frac, label="CC fraction vs z after contamination")
-                    plt.plot(IA_frac, label="IA fraction vs z after contamination")
-                    plt.axhline(0, color="k", linestyle="--", lw=1)
-                    plt.legend()
-                    plt.subplot(1, 2, 2)
-                    plt.plot(n_data, label="DATA ALL counts after CC contamination")
-                    # n_data_scone_cut = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, prob_thresh=PROB_THRESH)
-                    # plt.plot(n_data_scone_cut, label="DATA ALL counts using scone cut")
-                    n_all = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins)
-                    plt.plot(n_all, label="DATA counts before CC contamination")
-                    plt.axhline(0, color="k", linestyle="--", lw=1)
-                    logging.debug(f"Calculated n_data after CC contamination: {n_data}")
-                    plt.legend()
-                    path = f"debug_plots/scone_decontamination_{survey}_dataset{index}.png"
-                    logging.debug(f"Saving scone decontamination plot to {path} ")
-                    plt.savefig(path)
-            elif method == "scone_cut":
+            if method == "scone_cut":
                 logger.debug(f"Total counts without scone cut: {np.sum(datasets[f'{survey}_DATA_ALL_{index}'].z_counts(z_bins))}")
                 n_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, prob_thresh=PROB_THRESH)
                 logger.debug(f"Total n_data before bias correction using scone cut: {n_data}")
@@ -2023,11 +2005,11 @@ class sauron_runner:
         for key in survey_dict:
             if ("SIM" in key or "DATA" in key) and isinstance(survey_dict[key], dict) \
                     and key not in self.fit_args_dict["fitopt_paths"][survey][fitopt]:
-                logging.warning(f"{survey} {key} has no per-fitopt paths (DIR-based input?); FITOPT{fitopt:03d} "
+                logging.warning(f"{survey} {key} has no per-fitopt paths (DIR-based input?); {_fitopt_label(fitopt)} "
                                 "reuses the configured files for it.")
 
         dumps = {k: v for k, v in self.datasets.items() if k.startswith(f"{survey}_DUMP_")}
-        logging.info(f"Loading FITOPT{fitopt:03d} datasets for {survey}")
+        logging.info(f"Loading {_fitopt_label(fitopt)} datasets for {survey}")
         fitopt_datasets = self._load_survey_datasets(survey, survey_dict, dump_datasets=dumps, record=False)
 
         n_datasets = self.fit_args_dict["n_datasets"][survey]
@@ -2035,7 +2017,7 @@ class sauron_runner:
                    for m in [re.fullmatch(rf"{re.escape(survey)}_DATA_(?:ALL|IA)_(\d+)", k)] if m}
         fitopt_n = len(indices)
         if fitopt_n != n_datasets:
-            raise ValueError(f"FITOPT{fitopt:03d} for {survey} has {fitopt_n} data realizations but the main analysis "
+            raise ValueError(f"{_fitopt_label(fitopt)} for {survey} has {fitopt_n} data realizations but the main analysis "
                              f"has {n_datasets}.")
 
         saved_datasets = self.datasets
@@ -2102,7 +2084,7 @@ class sauron_runner:
                 frame_correction = fiducial["D"] / shifted["D"]
             bad = ~np.isfinite(frame_correction)
             if np.any(bad):
-                logging.warning(f"FITOPT{fitopt:03d} for {survey}: zero efficiency in bins {np.where(bad)[0]}; "
+                logging.warning(f"{_fitopt_label(fitopt)} for {survey}: zero efficiency in bins {np.where(bad)[0]}; "
                                 "setting their delta to 0.")
             per_index = []
             for n_k, n_fid in zip(shifted["n_data"], fiducial["n_data"]):
@@ -2112,7 +2094,7 @@ class sauron_runner:
             delta_k = np.mean(per_index, axis=0)
             deltas[fitopt] = delta_k
             cov += np.outer(delta_k, delta_k)
-            logging.info(f"FITOPT{fitopt:03d} delta counts per bin for {survey}: {delta_k}")
+            logging.info(f"{_fitopt_label(fitopt)} delta counts per bin for {survey}: {delta_k}")
 
         self.fit_args_dict["fitopt_delta_counts"][survey] = deltas
         return cov
