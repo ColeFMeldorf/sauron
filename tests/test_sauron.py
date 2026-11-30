@@ -12,6 +12,7 @@ import pathlib
 import pytest
 from types import SimpleNamespace
 import subprocess
+import sys
 from scipy.stats import chi2 as scipy_chi2, ks_2samp, norm
 
 
@@ -144,7 +145,7 @@ def test_regression_specz():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--no-sys_cov",
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--no-sys_cov",
      "--prob_thresh", "0.5", "--no-sanity-check"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
@@ -168,7 +169,7 @@ def test_regression_pz_5datasets():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_5pz.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--no-sys_cov", "--prob_thresh", "0.5", "--no-sanity-check"]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--no-sys_cov", "--prob_thresh", "0.5", "--no-sanity-check"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -201,7 +202,7 @@ def test_perfect_recovery():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_sim.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--cheat_cc", "--no-sys_cov",
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--cheat_cc", "--no-sys_cov",
            "--prob_thresh", "0.5", "--no-sanity-check"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
@@ -227,7 +228,7 @@ def test_perfect_recovery_pz():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_pz.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "--cheat_cc", "-o", str(outpath), "--no-sys_cov",
+    cmd = [sys.executable, str(sauron_path), str(config_path), "--cheat_cc", "-o", str(outpath), "--no-sys_cov",
            "--prob_thresh", "0.5", "--no-sanity-check"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
@@ -389,7 +390,7 @@ def test_regression_pz_5datasets_covariance():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_5pz.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -416,7 +417,7 @@ def test_coverage_no_sys():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_coverage_cc_fixed.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), '--no-sys_cov', "--prob_thresh", "0.5"]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), '--no-sys_cov', "--prob_thresh", "0.5"]
     # Added --no-sys_cov flag here
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
@@ -501,7 +502,7 @@ def test_coverage_with_sys():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_coverage_cc_fixed.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -562,7 +563,7 @@ def test_perfect_recovery_multisurvey():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_sim_multisurvey.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--cheat_cc", "--no-sys_cov", "--no-sanity-check"]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--cheat_cc", "--no-sys_cov", "--no-sanity-check"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -586,7 +587,7 @@ def test_regression_multisurvey():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_multisurvey.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--no-sys_cov", "--no-sanity-check"]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--no-sys_cov", "--no-sanity-check"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -654,7 +655,7 @@ def test_des_data_regression():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "./test_configs/config_des_data_test.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -835,8 +836,8 @@ def test_regression_SDSS():
     if os.path.exists(outpath):
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
-    config_path = pathlib.Path(__file__).parent / "test_configs/test_config_SDSS_redo_again.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath)]
+    config_path = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_master.yml"
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath)]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -866,7 +867,7 @@ def test_coverage_SDSS():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/config_SDSS_coverage.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -932,8 +933,8 @@ def test_coverage_SDSS_plus_DES():
     if os.path.exists(outpath):
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
-    config_path = pathlib.Path(__file__).parent / "test_configs/test_config_SDSS_DES_coverage.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
+    config_path = "/home/colefmeldorf/sauron/config_files/config_SDSS_uband_DES_SDSSMATCH_coverage.yml"
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
     _run_cmd(cmd)
     df = pd.read_csv(outpath)
 
@@ -1287,7 +1288,7 @@ def test_regression_power_law_DTD():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_DTD.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath)]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath)]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -1321,7 +1322,7 @@ def test_regression_power_law_DTD():
 #         os.remove(outpath)
 #     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
 #     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_DTD_binned.yml"
-#     cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath)]
+#     cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath)]
 #     result = subprocess.run(cmd, capture_output=False, text=True)
 #     if result.returncode != 0:
 #         raise RuntimeError(
@@ -1352,7 +1353,7 @@ def test_regression_CSFR_list():
     assert not os.path.exists(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_DTD_CSFR_list.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath)]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath)]
 
 
     result = subprocess.run(cmd, capture_output=False, text=True)
@@ -1399,7 +1400,7 @@ def test_regression_AplusB():
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
 
     config_path = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_AplusB_DTD.yml"
-    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath)]
+    cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath)]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(
@@ -1474,6 +1475,11 @@ def _make_fitopt_files(root, name, fitopts, n_realizations=1):
     return paths
 
 
+def _at_fitopt(paths, fitopt):
+    """Point every path in a {key: [paths]} dict at FITOPTnnn instead of FITOPT000."""
+    return {k: [p.replace("FITOPT000", f"FITOPT{fitopt:03d}") for p in v] for k, v in paths.items()}
+
+
 def _fitopt_survey_dict(paths, systematic=None, fiducial=None):
     survey_dict = {"FIT_OPTIONS": {"RATE_FUNC": "power_law"}}
     if systematic is not None:
@@ -1540,7 +1546,7 @@ def test_parse_fitopt_options(tmp_path):
     assert fid == [0, 2] and sys == [1, 3]
 
     # Combined SIM_ALL / DATA_ALL layout
-    fid, sys = runner.parse_fitopt_options(_fitopt_survey_dict(combined, "ALL", 1), "DES")
+    fid, sys = runner.parse_fitopt_options(_fitopt_survey_dict(_at_fitopt(combined, 1), "ALL", 1), "DES")
     assert fid == [1] and sys == [0, 2, 3]
     assert set(runner.fit_args_dict["fitopt_paths"]["DES"][1]) == {"SIM_ALL", "DATA_ALL"}
 
@@ -1552,7 +1558,7 @@ def test_parse_fitopt_options(tmp_path):
 
     # A missing fiducial file also fails
     with pytest.raises(FileNotFoundError, match="FITOPT003"):
-        runner.parse_fitopt_options(_fitopt_survey_dict(sep, "NONE", 3), "DES")
+        runner.parse_fitopt_options(_fitopt_survey_dict(_at_fitopt(sep, 3), "NONE", 3), "DES")
     # A fitopt that doesn't exist anywhere fails
     with pytest.raises(FileNotFoundError, match="FITOPT007"):
         runner.parse_fitopt_options(_fitopt_survey_dict(sep, 7, 0), "DES")
@@ -1568,6 +1574,17 @@ def test_parse_fitopt_options(tmp_path):
     # A systematic can't also be the fiducial
     with pytest.raises(ValueError, match="both FIDUCIAL_FITOPT and SYSTEMATIC_FITOPTS"):
         runner.parse_fitopt_options(_fitopt_survey_dict(sep, "0,1", 0), "DES")
+
+    # The paths must name the fiducial fitopt
+    with pytest.raises(ValueError, match="names FITOPT\\(s\\) \\['FITOPT000'\\] but FIDUCIAL_FITOPT is \\[1\\]"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(combined, "ALL", 1), "DES")
+    mixed = dict(sep, SIM_CC=_at_fitopt({"SIM_CC": sep["SIM_CC"]}, 1)["SIM_CC"])
+    with pytest.raises(ValueError, match="SIM_CC PATH names FITOPT\\(s\\) \\['FITOPT001'\\]"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(mixed, "ALL", 0), "DES")
+    # ...unless there are no fitopt systematics: then the paths are used exactly as written
+    # (e.g. sim and data from different Pippin runs with different fitopt numbering).
+    assert runner.parse_fitopt_options(_fitopt_survey_dict(mixed, "NONE", 0), "DES") == ([0], [])
+    assert runner.fit_args_dict["fitopt_paths"]["DES"][0]["SIM_CC"] == mixed["SIM_CC"]
 
     # Need both sim and data entries
     with pytest.raises(ValueError, match="at least one SIM_\\* and one DATA_\\*"):
@@ -1585,6 +1602,60 @@ def test_parse_fitopt_options_wildcard_path(tmp_path):
 
     runner = sauron_runner(SimpleNamespace(config=None, cheat_cc=False))
     assert runner.parse_fitopt_options(_fitopt_survey_dict(paths, "ALL", 0), "DES")[1] == [1]
+
+
+def test_parse_fitopt_options_path_systematics(tmp_path):
+    """Path-based SYSTEMATIC_FITOPTS entries take their files from any folder, alongside numbered ones."""
+    from runner import sauron_runner
+
+    paths = {"SIM_ALL": _make_fitopt_files(tmp_path / "fit1", "SIM_ALL", [0, 1]),
+             "DATA_ALL": _make_fitopt_files(tmp_path / "fit1", "DATA_ALL", [0, 1], n_realizations=2)}
+    other_sim = _make_fitopt_files(tmp_path / "fit2", "SIM_ALL", [3])
+    other_data = _make_fitopt_files(tmp_path / "fit2", "DATA_ALL", [3], n_realizations=2)
+    other_sim = [p.replace("FITOPT000", "FITOPT003") for p in other_sim]
+    other_data = [p.replace("FITOPT000", "FITOPT003") for p in other_data]
+    runner = sauron_runner(SimpleNamespace(config=None, cheat_cc=False))
+
+    # Mixed numbered + named path entry + unnamed path entry
+    named = {"NAME": "FIT2_F003", "SIM_ALL": other_sim[0], "DATA_ALL": other_data}
+    unnamed = {"SIM_ALL": other_sim[0], "DATA_ALL": other_data}
+    fid, sys = runner.parse_fitopt_options(_fitopt_survey_dict(paths, [1, named, unnamed], 0), "DES")
+    assert fid == [0] and sys == [1, "FIT2_F003", "PATH2"]
+    fp = runner.fit_args_dict["fitopt_paths"]["DES"]
+    assert fp["FIT2_F003"] == {"SIM_ALL": [other_sim[0]], "DATA_ALL": other_data}
+    assert fp[1]["SIM_ALL"][0].endswith("FITOPT001.FITRES.gz")
+
+    # A single mapping (not in a list) works too
+    assert runner.parse_fitopt_options(_fitopt_survey_dict(paths, named, 0), "DES")[1] == ["FIT2_F003"]
+
+    # Every SIM/DATA key must be given, and nothing else
+    with pytest.raises(ValueError, match="missing \\['DATA_ALL'\\]"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(paths, [{"SIM_ALL": other_sim[0]}], 0), "DES")
+    with pytest.raises(ValueError, match="unexpected \\['SIM_IA'\\]"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(paths, [{**unnamed, "SIM_IA": other_sim[0]}], 0), "DES")
+    # Duplicate names
+    with pytest.raises(ValueError, match="distinct"):
+        runner.parse_fitopt_options(_fitopt_survey_dict(paths, [named, named], 0), "DES")
+    # Missing file
+    with pytest.raises(FileNotFoundError, match="FIT2_F003 DATA_ALL"):
+        runner.parse_fitopt_options(
+            _fitopt_survey_dict(paths, [{**named, "DATA_ALL": str(tmp_path / "nope.FITRES.gz")}], 0), "DES")
+
+
+def test_fitopt_covariance_path_systematic(tmp_path):
+    """A path-based systematic pointing at the same files as the fiducial gives zero covariance."""
+    import yaml
+    config_path = _fitopt_test_config(tmp_path)
+    config = yaml.safe_load(open(config_path))
+    des = config["DES"]
+    des["FIT_OPTIONS"]["SYSTEMATIC_FITOPTS"] = [
+        {"NAME": "SAME", **{k: des[k]["PATH"] for k in ["SIM_IA", "SIM_CC", "DATA_IA", "DATA_CC"]}}]
+    config_path.write_text(yaml.safe_dump(config))
+    runner = _fitopt_runner(config_path)
+
+    cov = runner.calculate_fitopt_covariance("DES", PROB_THRESH=0.5)
+    np.testing.assert_allclose(runner.fit_args_dict["fitopt_delta_counts"]["DES"]["SAME"], 0, atol=1e-8)
+    np.testing.assert_allclose(cov, 0, atol=1e-8)
 
 
 def test_unpack_dataframes_requires_fitopt_keys(tmp_path):
