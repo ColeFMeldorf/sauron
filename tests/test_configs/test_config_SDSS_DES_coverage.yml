@@ -12,6 +12,8 @@ SDSS:
     MAX_Z: 0.35
     CC_ARE_SEPARATE: false
     F_NORM: 0.0416666
+    SYSTEMATIC_FITOPTS: NONE
+    FIDUCIAL_FITOPT: 0
   CUTS:
     x1: -3, 3
     c: -0.3, 0.3
@@ -44,6 +46,8 @@ DES:
     MIN_Z: 0.1
     MAX_Z: 0.9
     F_NORM: 0.02
+    SYSTEMATIC_FITOPTS: NONE
+    FIDUCIAL_FITOPT: 0
   CUTS:
     x1: -3, 3
     c: -0.3, 0.3
