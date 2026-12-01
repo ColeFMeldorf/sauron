@@ -29,6 +29,13 @@ global_rtol = 5e-3
 warning_rtol = 1e-6
 # but I do want a warning if it changed even a little bit.
 
+SDSS_ONLY_RATE_CONFIG = pathlib.Path(__file__).parent / "test_configs/test_config_master_SDSS_only.yml"
+DES_ONLY_RATE_CONFIG = pathlib.Path(__file__).parent / "./test_configs/config_des_data_test.yml"
+SDSS_PLUS_DES_RATE_CONFIG = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_master.yml"
+SDSS_PLUS_DES_COVERAGE_CONFIG =  pathlib.Path(__file__).parent / "../config_files/config_SDSS_uband_DES_SDSSMATCH_coverage.yml"
+POWER_LAW_DTD_CONFIG = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_DTD.yml"
+APLUSB_CONFIG = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_AplusB_DTD.yml"
+
 
 # # Configure the basic logging setup
 # logging.basicConfig(
@@ -654,7 +661,7 @@ def test_des_data_regression():
     if os.path.exists(outpath):
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
-    config_path = pathlib.Path(__file__).parent / "./test_configs/config_des_data_test.yml"
+    config_path = DES_ONLY_RATE_CONFIG
     cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
@@ -836,7 +843,7 @@ def test_regression_SDSS():
     if os.path.exists(outpath):
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
-    config_path = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_master.yml"
+    config_path = SDSS_PLUS_DES_RATE_CONFIG
     cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath)]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
@@ -933,7 +940,7 @@ def test_coverage_SDSS_plus_DES():
     if os.path.exists(outpath):
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
-    config_path = "/home/colefmeldorf/sauron/config_files/config_SDSS_uband_DES_SDSSMATCH_coverage.yml"
+    config_path = SDSS_PLUS_DES_COVERAGE_CONFIG
     cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5"]
     _run_cmd(cmd)
     df = pd.read_csv(outpath)
@@ -1288,7 +1295,7 @@ def test_regression_power_law_DTD():
     if os.path.exists(outpath):
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
-    config_path = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_DTD.yml"
+    config_path = POWER_LAW_DTD_CONFIG
     cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath)]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
@@ -1400,7 +1407,7 @@ def test_regression_AplusB():
         os.remove(outpath)
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
 
-    config_path = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SDSS_AplusB_DTD.yml"
+    config_path = APLUSB_CONFIG
     cmd = [sys.executable, str(sauron_path), str(config_path), "-o", str(outpath)]
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:

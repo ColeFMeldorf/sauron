@@ -1,3 +1,4 @@
+import copy
 import os
 import pathlib
 import subprocess
@@ -13,20 +14,26 @@ from scipy.optimize import nnls
 from runner import sauron_runner
 from types import SimpleNamespace
 
+from tests.test_sauron import (SDSS_ONLY_RATE_CONFIG, DES_ONLY_RATE_CONFIG, SDSS_PLUS_DES_COVERAGE_CONFIG,
+                                SDSS_PLUS_DES_RATE_CONFIG, POWER_LAW_DTD_CONFIG, APLUSB_CONFIG)
+
+config = yaml.safe_load(open(SDSS_PLUS_DES_COVERAGE_CONFIG, "r"))
+print(config)
+DES_DATALIKE_SIM = config["DES"]["DATA_IA"]["PATH"][0]
+SDSS_DATALIKE_SIM = config["SDSS"]["DATA_ALL"]["PATH"][0] # Note that one of these is Ia and the other is all.
+# is that right?
+DES_SDSS_SHAREDBINS = "/home/colefmeldorf/sauron/tests/test_configs/test_config_master_SDSS_only_lowzbins.yml"
 
 OUTPUT_DIR = pathlib.Path(__file__).parent / "output"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
-SDSS_ONLY_RATE_CONFIG = "/home/colefmeldorf/sauron/config_files/config_SDSS_only_Oct2026.yml"
-DES_ONLY_RATE_CONFIG = "/home/colefmeldorf/sauron/config_files/config_DES_only_Oct2026.yml"
-SDSS_PLUS_DES_RATE_CONFIG = "/home/colefmeldorf/sauron/config_files/config_SDSS_redo_again.yml"
-SDSS_PLUS_DES_COVERAGE_CONFIG = "/home/colefmeldorf/sauron/tests/test_configs/test_config_SDSS_DES_coverage.yml"
-DES_DATALIKE_SIM = "/project2/rkessler/SURVEYS/" \
-    "ROMAN/USERS/cmeldorf/D5YR_RATEPZ_NEWCC_ANALYSIS/5_MERGE/MERGE_Dsys_DATADES_SIM_IA/output/" \
-    "PIP_D5YR_RATEPZ_NEWCC_SIM_NOMINAL_DATADESSIM_IA-0001/FITOPT000.FITRES.gz"
-SDSS_DATALIKE_SIM = "/project2/rkessler/SURVEYS/ROMAN/USERS/cmeldorf/CFM-SDSS-JH8/5_MERGE/"\
-    "MERGE_SDSSFIT_SDSS/output/PIP_CFM-SDSS-JH8_SDSS-0001/FITOPT000.FITRES.gz"
-POWER_LAW_DTD_CONFIG="/home/colefmeldorf/sauron/config_files/config_SDSS_redo_again_dtd.yml"
-APLUSB_CONFIG = "/home/colefmeldorf/sauron/config_files/config_SDSS_redo_again_AplusB.yml"
+
+
+
+# DES_DATALIKE_SIM = "/project2/rkessler/SURVEYS/" \
+#     "ROMAN/USERS/cmeldorf/D5YR_RATEPZ_NEWCC_ANALYSIS/5_MERGE/MERGE_Dsys_DATADES_SIM_IA/output/" \
+#     "PIP_D5YR_RATEPZ_NEWCC_SIM_NOMINAL_DATADESSIM_IA-0001/FITOPT000.FITRES.gz"
+# SDSS_DATALIKE_SIM = "/project2/rkessler/SURVEYS/ROMAN/USERS/cmeldorf/CFM-SDSS-JH8/5_MERGE/"\
+#     "MERGE_SDSSFIT_SDSS/output/PIP_CFM-SDSS-JH8_SDSS-0001/FITOPT000.FITRES.gz"
 HOURGLASS_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_photoz.yml"
 HOURGLASS_PROMPT_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt.yml"
 HOURGLASS_PROMPT_BINNED_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_binned.yml"
@@ -81,12 +88,25 @@ def run_a_cmd(config_path, files_to_get):
 
 
 def load_dataframes_and_cut(config_file, survey, base_path_sim):
+
     files_input = yaml.safe_load(open(config_file, "r"))
     surveys = list(files_input.keys())
     if "FIT_OPTIONS" in surveys:
         surveys.remove("FIT_OPTIONS")
+    print(f"Surveys found in config: {surveys}")
+    try:
+        base_path = files_input[survey]["DATA_ALL"]["PATH"]
+    except:
+        print(f"Could not find {survey} in config file {config_file}. Checking for a parent config file...")
+        parent_config_path = files_input["PARENT_CONFIG"]
+        try:
+            parent_config = yaml.safe_load(open(parent_config_path, "r"))
+        except Exception as e:
+            parent_config_path = "/home/colefmeldorf/sauron/tests/test_configs/" + parent_config_path
+            parent_config = yaml.safe_load(open(parent_config_path, "r"))
+        print(f"Found parent config file: {parent_config_path}")
 
-    base_path = files_input[survey]["DATA_ALL"]["PATH"]
+        base_path = parent_config[survey]["DATA_ALL"]["PATH"]
 
     if isinstance(base_path_sim, list):
         base_path_sim = base_path_sim[0]
@@ -169,7 +189,14 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
     bins = np.linspace(0, 0.9, 38)
     plt.figure(figsize = (15, 4))
     plt.subplot(1, 3, 1)
-    a, _, _ , _= plt.hist2d(sim_df["SIM_ZCMB"], sim_df["zPHOT"], bins=(bins, bins), cmap = "Blues", label = "Sim")
+    try:
+        a, _, _ , _= plt.hist2d(sim_df["SIM_ZCMB"], sim_df["zHD"], bins=(bins, bins), cmap = "Blues", label = "Sim")
+    except Exception as e:
+        for col in sim_df.columns:
+            if "z" in col.lower():
+                print(f"Found column in sim_df: {col}")
+
+        raise ValueError(f"Error in plotting simulated data: {e}. Check that the columns 'SIM_ZCMB' and 'zHD' exist in the simulated dataframe.")
     plt.plot([0, 0.9], [0, 0.9], "k--")
     plt.xlabel("Simulated Redshift")
     plt.ylabel("Photometric Redshift")
@@ -177,7 +204,7 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
     plt.colorbar(label = "Counts")
     plt.subplot(1, 3, 2)
     plt.xlabel("Spectroscopic Redshift")
-    b, _, _, _ = plt.hist2d(data_df["HOST_ZSPEC"], data_df["zPHOT"], bins=(bins, bins), cmap = "Reds", label = "Data")
+    b, _, _, _ = plt.hist2d(data_df["HOST_ZSPEC"], data_df["zHD"], bins=(bins, bins), cmap = "Reds", label = "Data")
     plt.plot([0, 0.9], [0, 0.9], "k--")
     plt.title("Data Spectroscopic vs Recovered")
     plt.colorbar(label = "Counts")
@@ -529,6 +556,116 @@ def fig_1_right_3_right_and_9():
      "/home/colefmeldorf/sauron/debug_plots/sanity_check_counts_SDSS.png"])
 
 
+def _get_scone_col(df):
+    potentials = [c for c in df.columns if "SCONE" in c]
+    if len(potentials) == 1:
+        return potentials[0]
+    if "PROB_SCONE" in potentials:
+        return "PROB_SCONE"
+    raise ValueError(f"Could not find a unique SCONE column, found {potentials}")
+
+
+def _first_path(entry):
+    path = entry["PATH"] if isinstance(entry, dict) else entry
+    return path[0] if isinstance(path, list) else path
+
+
+def _read_fitres(path):
+    df = pd.read_csv(path, sep=r"\s+", comment="#")
+    df["PROB_SCONE"] = df[_get_scone_col(df)]
+    return df
+
+
+def _apply_config_cuts(df, survey_cfg, zcol="zHD"):
+    """Apply the survey's CUTS block (lo, hi per column) and its MIN_Z/MAX_Z range."""
+    for col, bounds in survey_cfg.get("CUTS", {}).items():
+        lo, hi = [float(b) for b in str(bounds).split(",")]
+        df = df[(df[col] > lo) & (df[col] < hi)]
+    fit_opts = survey_cfg["FIT_OPTIONS"]
+    df = df[(df[zcol] > fit_opts["MIN_Z"]) & (df[zcol] < fit_opts["MAX_Z"])]
+    return df
+
+
+def load_nominal_sim_and_data(config_path, survey):
+    """Return (sim_all, data) for a survey from a sauron config, with cuts applied.
+    Sim is SIM_ALL if present, otherwise SIM_IA + SIM_CC concatenated."""
+    cfg = yaml.safe_load(open(config_path, "r"))[survey]
+    if "SIM_ALL" in cfg:
+        sim = _read_fitres(_first_path(cfg["SIM_ALL"]))
+    else:
+        sim = pd.concat([_read_fitres(_first_path(cfg["SIM_IA"])),
+                         _read_fitres(_first_path(cfg["SIM_CC"]))], ignore_index=True)
+    data = _read_fitres(_first_path(cfg["DATA_ALL"]))
+    return _apply_config_cuts(sim, cfg), _apply_config_cuts(data, cfg)
+
+
+def data_vs_sim_histogram(ax, sim, data, col, bins):
+    """Sim (All / Ia / CC) normalized to the number of data events, with data as points.
+    Same normalization and chi^2 as simple_histogram_plot in DES_SDSS_comparison_plots.py."""
+    w = len(data) / len(sim)
+    is_ia = np.isin(sim["SIM_GENTYPE"], [1])
+
+    n_sim, _ = np.histogram(sim[col], bins=bins)
+    n_ia, _ = np.histogram(sim[col][is_ia], bins=bins)
+    n_cc, _ = np.histogram(sim[col][~is_ia], bins=bins)
+    n_data, _ = np.histogram(data[col], bins=bins)
+
+    ax.stairs(w * n_sim, bins, label="Sim All", color="C0", lw=1.5)
+    ax.stairs(w * n_ia, bins, label="Sim Ia", color="C1")
+    ax.stairs(w * n_cc, bins, label="Sim CC", color="C2")
+    centers = 0.5 * (bins[:-1] + bins[1:])
+    ax.errorbar(centers, n_data, yerr=np.sqrt(n_data), fmt="o", ms=3, color="black", label="Data")
+
+    # chi^2 with data Poisson + scaled sim Poisson errors (empty bins get err = 1)
+    data_err = np.sqrt(n_data).astype(float)
+    sim_err = np.sqrt(n_sim) * w
+    data_err[data_err == 0] = 1
+    sim_err[sim_err == 0] = 1
+    chisq = np.nansum((n_data - w * n_sim) ** 2 / (data_err ** 2 + sim_err ** 2))
+    dof = len(n_data)
+    ax.text(0.03, 0.97, rf"$\chi^2$/dof = {chisq:.1f}/{dof}", transform=ax.transAxes,
+            ha="left", va="top", fontsize=9)
+    print(f"  {col}: chi^2 = {chisq:.2f}, dof = {dof}, sim norm = {w:.4f}")
+
+    ax.set_yscale("log")
+    ax.set_xlabel(col)
+
+
+def fig_3_point_5(prob_thresh=0.5):
+    """Data vs. sim distributions of x1, c, PROB_SCONE and FITPROB for DES and SDSS,
+    for all SNe passing the nominal cuts (CUTS + redshift range in the master config)
+    and PROB_SCONE > prob_thresh (same threshold as --prob_thresh in run_a_cmd)."""
+    LaurenNicePlots()
+    cols_and_bins = [
+        ("x1", np.linspace(-3, 3, 21)),
+        ("c", np.linspace(-0.3, 0.3, 21)),
+        ("PROB_SCONE", np.linspace(prob_thresh, 1, 11)),
+        ("FITPROB", np.linspace(0, 1, 21)),
+    ]
+    surveys = ["DES", "SDSS"]
+
+    fig, axes = plt.subplots(len(surveys), len(cols_and_bins), figsize=(16, 7), dpi=200)
+    for i, survey in enumerate(surveys):
+        sim, data = load_nominal_sim_and_data(SDSS_PLUS_DES_RATE_CONFIG, survey)
+        sim = sim[sim["PROB_SCONE"] > prob_thresh]
+        data = data[data["PROB_SCONE"] > prob_thresh]
+        print(f"{survey}: {len(data)} data, {len(sim)} sim "
+              f"({np.isin(sim['SIM_GENTYPE'], [1]).sum()} Ia) passing cuts")
+        for j, (col, bins) in enumerate(cols_and_bins):
+            data_vs_sim_histogram(axes[i, j], sim, data, col, bins)
+        axes[i, 0].set_ylabel(f"{survey}\nCounts")
+    fig.suptitle(rf"Data vs. sim, $P_{{\rm Ia}}$ > {prob_thresh}")
+    axes[0, -1].legend(loc="lower right", fontsize=8)
+
+    plt.tight_layout()
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    os.makedirs(generated_figures_dir, exist_ok=True)
+    outname = generated_figures_dir / "data_vs_sim_DES_SDSS.png"
+    plt.savefig(outname)
+    plt.close()
+    print(f"Saved {outname}")
+
+
 def fig_4_and_6():
     outpath = run_a_cmd(SDSS_PLUS_DES_COVERAGE_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
     generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
@@ -546,7 +683,7 @@ def fig_5():
 
 
 def fig_7():
-    run_a_cmd("/home/colefmeldorf/sauron/config_files/config_SDSS_plus_DES_lowbins_Oct2026.yml", ["/home/colefmeldorf/sauron/summary_plot.png"])
+    run_a_cmd(DES_SDSS_SHAREDBINS, ["/home/colefmeldorf/sauron/summary_plot.png"])
     binned_rate_plot(0)
 
 
@@ -576,20 +713,176 @@ def fig_15():
     binned_dtd_plot(pd.read_csv(outpath))
 
 
+# Spectroscopic TYPE codes in the data FITRES files.
+#   SDSS: Sako+18 Table 3 (SNDATA_ROOT/lcmerge/SDSS_allCandidates+BOSS/*.README).
+#         Ia = SNIa (118, 120); CC = SNIb (111, 115), SNIc (112), SNII (113, 117).
+#         Photometric types (101-106), SNIa? (119), SLSN (114), AGN (110), Variable (5), Unknown (0) are excluded.
+#   DES:  SNTYPE key (SNDATA_ROOT/lcmerge/DES-SN5YR/DES-SN5YR_DES/*.README).
+#         Ia = SNIa (1); CC = SNIIb (23), SNII (29), SNIb (32), SNIc (33), SNIbc (39).
+#         Uncertain "?" types (1xx), SNIa-pec (4), SNI (5), SLSN, AGN, TDE, M-star and NO_TYPE (0) are excluded.
+SPEC_TYPE_COL = "TYPE"
+SPEC_TYPES = {
+    "SDSS": {"IA": [118, 120], "CC": [111, 112, 113, 115, 117]},
+    "DES": {"IA": [1], "CC": [23, 29, 32, 33, 39]},
+}
+
+
+def _masked_z_counts(dataset, mask, z_bins, prob_thresh=None):
+    """z_counts of an SN_dataset restricted to a boolean mask over its rows."""
+    sub = copy.copy(dataset)
+    sub.df = dataset.df[mask]
+    if prob_thresh is not None:
+        sub.df = sub.df[sub.prob_scone() > prob_thresh]
+    if len(sub.df) == 0:  # binned_statistic can't handle an empty sample
+        return np.zeros(len(z_bins) - 1)
+    return sub.z_counts(z_bins)
+
+
+def spec_confirmed_decontamination(config_path, prob_thresh=0.5):
+    """Run only the spectroscopically confirmed (Ia + CC) data through sauron's cuts and CC decontamination step.
+
+    Returns {survey: dict of per-z-bin arrays} with the true spec-Ia counts and the sauron-predicted Ia counts
+    (CUTS, then SCONE cut, then the sim bias correction in calculate_CC_contamination)."""
+    args = SimpleNamespace(config=config_path, cheat_cc=False, prob_thresh=prob_thresh, plot=False, debug=False)
+    runner = sauron_runner(args)
+    # Tell SN_dataset to load the spec-type column for DATA_ALL (it only keeps it if SPEC_IA_VALS is set).
+    cfg = copy.deepcopy(runner.config)
+    for survey, types in SPEC_TYPES.items():
+        if survey in cfg:
+            cfg[survey]["DATA_ALL"]["SPEC_IA_VALS"] = types["IA"]
+            cfg[survey]["DATA_ALL"]["SPEC_TYPE_COL"] = SPEC_TYPE_COL
+    runner._config = cfg
+
+    runner.parse_global_fit_options()
+    runner.unpack_dataframes()
+
+    results = {}
+    for survey in runner.surveys:
+        if survey not in SPEC_TYPES:
+            print(f"No spec types defined for {survey}, skipping.")
+            continue
+        ia_vals, cc_vals = SPEC_TYPES[survey]["IA"], SPEC_TYPES[survey]["CC"]
+        index = 1  # Real data has a single DATA_ALL file.
+        data_key = f"{survey}_DATA_ALL_{index}"
+        data = runner.datasets[data_key]
+        if data.spec_type_col is None:
+            raise ValueError(f"Spec type column '{SPEC_TYPE_COL}' was not loaded for {data_key}.")
+
+        # Keep only spec-confirmed Ia and CC, then apply the same cuts as sauron.py.
+        n_before = len(data.df)
+        data.df = data.df[data.df[SPEC_TYPE_COL].isin(ia_vals + cc_vals)]
+        print(f"{survey}: kept {len(data.df)} / {n_before} data SNe with a spec Ia or CC type")
+        runner.apply_cuts(survey, subset_version=True)
+        runner.apply_cuts(survey)
+
+        data = runner.datasets[data_key]  # apply_cut rebinds .df, the object is the same
+        z_bins = runner.fit_args_dict["z_bins"][survey]
+        is_ia = data.df[SPEC_TYPE_COL].isin(ia_vals)
+
+        # The decontamination step itself (CC cut + bias correction), exactly as sauron runs it.
+        n_pred = np.asarray(runner.calculate_CC_contamination(prob_thresh, index, survey), dtype=float)
+
+        # Pieces for bookkeeping.
+        n_true = _masked_z_counts(data, is_ia, z_bins)
+        n_cc = _masked_z_counts(data, ~is_ia, z_bins)
+        n_ia_scone = _masked_z_counts(data, is_ia, z_bins, prob_thresh)
+        n_cc_scone = _masked_z_counts(data, ~is_ia, z_bins, prob_thresh)
+        n_scone = n_ia_scone + n_cc_scone
+        bias = runner.datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=prob_thresh) / \
+            runner.datasets[f"{survey}_SIM_IA"].z_counts(z_bins)
+        bias = np.nan_to_num(bias, nan=1.0, posinf=1.0, neginf=1.0)
+        if not np.allclose(n_scone / bias, n_pred):
+            print(f"WARNING: {survey} n_scone / bias_correction does not reproduce calculate_CC_contamination; "
+                  "the table below may not match the method sauron used.")
+
+        table = pd.DataFrame({
+            "z_lo": z_bins[:-1], "z_hi": z_bins[1:],
+            "N_Ia_true": n_true, "N_CC_true": n_cc,
+            "N_Ia_scone": n_ia_scone, "N_CC_scone": n_cc_scone,
+            "bias_corr": bias, "N_Ia_pred": n_pred,
+            "pred-true": n_pred - n_true,
+        })
+        print(f"\n{survey} spec-confirmed sample, PROB_SCONE > {prob_thresh}:\n"
+              f"{table.to_string(index=False, float_format=lambda v: f'{v:.3f}')}")
+        print(f"{survey} totals: true Ia = {n_true.sum():.0f}, predicted Ia = {n_pred.sum():.1f} "
+              f"(ratio {n_pred.sum() / n_true.sum():.3f}); CC before SCONE cut = {n_cc.sum():.0f}, "
+              f"CC passing SCONE = {n_cc_scone.sum():.0f}, Ia lost to SCONE = {(n_true - n_ia_scone).sum():.0f}\n")
+
+        results[survey] = dict(z_bins=z_bins, n_true=n_true, n_pred=n_pred, n_scone=n_scone, n_cc=n_cc,
+                               n_cc_scone=n_cc_scone, n_ia_scone=n_ia_scone, bias=bias, table=table)
+    return results
+
+
+def figure_XX(prob_thresh=0.5):
+    """Spectroscopically confirmed data only: number of true SNe Ia (from spec typing) vs. the number of SNe Ia
+    sauron predicts after the CUTS, the SCONE cut and the bias correction of the CC decontamination step."""
+    results = spec_confirmed_decontamination(SDSS_PLUS_DES_RATE_CONFIG, prob_thresh=prob_thresh)
+    LaurenNicePlots()
+
+    surveys = list(results.keys())
+    fig, axes = plt.subplots(2, len(surveys), figsize=(6 * len(surveys), 6.5), dpi=200, sharex="col",
+                             gridspec_kw={"height_ratios": [3, 1.3]}, squeeze=False)
+    for j, survey in enumerate(surveys):
+        r = results[survey]
+        z_bins = r["z_bins"]
+        z_centers = 0.5 * (z_bins[:-1] + z_bins[1:])
+        dz = 0.15 * np.diff(z_bins)
+        ax, ax_res = axes[0, j], axes[1, j]
+
+        # Prediction as a histogram; real (spec-typed) data as points with Poisson errors.
+        ax.stairs(r["n_pred"], z_bins, color="C3", lw=2, label="Predicted Ia (cuts + SCONE + bias corr.)")
+        ax.errorbar(z_centers - dz, r["n_true"], yerr=np.sqrt(r["n_true"]), fmt="o", ms=5, color="black",
+                    label="True Ia (spec)")
+        has_cc = r["n_cc"] > 0  # skip empty CC bins so they don't clutter the zero line
+        ax.errorbar(z_centers[has_cc] + dz[has_cc], r["n_cc"][has_cc], yerr=np.sqrt(r["n_cc"][has_cc]), fmt="^",
+                    ms=5, color="C2", label="True CC (spec)")
+        ax.set_ylabel("Counts")
+        ax.set_title(survey)
+        ax.text(0.97, 0.97,
+                f"True Ia: {r['n_true'].sum():.0f}\nPredicted Ia: {r['n_pred'].sum():.1f}\n"
+                f"CC passing SCONE: {r['n_cc_scone'].sum():.0f} / {r['n_cc'].sum():.0f}",
+                transform=ax.transAxes, ha="right", va="top", fontsize=9,
+                bbox=dict(boxstyle="round", facecolor="white", alpha=0.8))
+
+        # Same pull definition as run_decontamination: (pred - true) / sqrt(true).
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pull = (r["n_pred"] - r["n_true"]) / np.sqrt(r["n_true"])
+        ax_res.plot(z_centers, pull, "s", ms=5, color="C3")
+        ax_res.axhline(0, color="k", ls="--", lw=1)
+        ax_res.set_xlabel("Redshift")
+        ax_res.set_ylabel(r"(Pred $-$ True) / $\sqrt{\rm True}$")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", ncol=len(labels), fontsize=9, bbox_to_anchor=(0.5, 0.95))
+    fig.suptitle("Spectroscopically confirmed SNe: true vs. predicted Ia after CC decontamination")
+    plt.tight_layout(rect=(0, 0, 1, 0.92))
+
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    os.makedirs(generated_figures_dir, exist_ok=True)
+    outname = generated_figures_dir / "spec_confirmed_CC_decontamination.png"
+    plt.savefig(outname)
+    plt.close()
+    for survey in surveys:
+        results[survey]["table"].to_csv(OUTPUT_DIR / f"spec_confirmed_CC_decontamination_{survey}.csv", index=False)
+    print(f"Saved {outname}")
+    return results
+
+
 def run_all_fig_scripts():
     # Figure 2 is a diagram
 
-    fig_1_left_3_left_and_8()
-    fig_1_right_3_right_and_9()
-    fig_4_and_6()
-    fig_5()
-    fig_7()
-    fig_10()
-    fig_11()
-    fig_12()
-    fig_13()
+    #fig_1_left_3_left_and_8()
+    #fig_1_right_3_right_and_9()
+    #fig_3_point_5()
+    #fig_4_and_6()
+    #fig_5()
+    #fig_7()
+    #fig_10()
+    #fig_11()
+    #fig_12()
+    #fig_13()
     fig_14()
     fig_15()
+    figure_XX()
 
 
 

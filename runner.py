@@ -1258,25 +1258,6 @@ class sauron_runner:
         np.save(f"plots/binned_rate_16_{survey}.npy", binned_rate_16)
         Ei_50 = np.percentile(Ei_draws, 50, axis=1)
 
-        # plt.figure(figsize=(8, 6))
-        # plt.plot(z_centers, n_data, 'o', label='Data', ms=5)
-        # plt.plot(z_centers, Ei, label='Best Fit', ms=5)
-        # plt.plot(z_centers, Ei_16, label='16th Percentile', linestyle='--', color='orange')
-        # plt.plot(z_centers, Ei_84, label='84th Percentile', linestyle='--', color='orange')
-        # plt.plot(z_centers, Ei_50, label='Median', linestyle='-.', color='green')
-        # for i in range(n_draws):
-        #     plt.plot(z_centers, Ei_draws[:, i], color='gray', alpha=0.03)
-
-        # #plt.plot(z_centers, Ei_high, label='High Parameters Fit', color='red')
-        # #plt.plot(z_centers, Ei_low, label='Low Parameters Fit', color='blue')
-
-        # plt.xlabel("Redshift")
-        # plt.ylabel("Counts")
-        # plt.title(f"Fit and Parameter Draws for {survey}")
-        # plt.legend()
-        # plt.savefig(f"fit_and_draws_{survey}.png")
-
-
         self.final_counts[survey]["predicted_counts"] = Ei
         self.final_counts[survey]["x0_counts"] = x0_counts
         self.final_counts[survey]["binned_rate"] = binned_rate

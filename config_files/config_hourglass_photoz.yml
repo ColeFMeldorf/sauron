@@ -14,6 +14,8 @@ HOURGLASS:
     Z_BINS: 16 # 10
     MIN_Z: 0.2 # 0.4
     MAX_Z: 2.8 # 2.0
+    SYSTEMATIC_FITOPTS: NONE
+    FIDUCIAL_FITOPT: 0
     #Z_BINS: [0.2, 0.4, 0.6, 0.8, 1.0, 2.6]
    # MIN_Z: 0.2
    # MAX_Z: 2.8
