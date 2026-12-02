@@ -484,7 +484,7 @@ def binned_dtd_plot(df):
         )
 
         simulated_rate = SNR(t_sn_center, eta_val, fP) * 1e-9  # convert to SNe/yr/Mpc^3
-        sigma = 0.001 * simulated_rate  # 10% uncertainty
+        sigma = 0.001 * simulated_rate  # 0.1% uncertainty
         Phi, cov_analytic = recover_dtd_weighted(measured_rate, sigma, A, nonnegative=True)
         for t in range(len(tau_edges_Gyr)-1):
             tau_lo = tau_edges_Gyr[t]
@@ -631,7 +631,7 @@ def data_vs_sim_histogram(ax, sim, data, col, bins):
     ax.set_xlabel(col)
 
 
-def fig_3_point_5(prob_thresh=0.5):
+def fig_3_point_5(prob_thresh=0.5, config_path=SDSS_PLUS_DES_RATE_CONFIG, tag=""):
     """Data vs. sim distributions of x1, c, PROB_SCONE and FITPROB for DES and SDSS,
     for all SNe passing the nominal cuts (CUTS + redshift range in the master config)
     and PROB_SCONE > prob_thresh (same threshold as --prob_thresh in run_a_cmd)."""
@@ -646,7 +646,7 @@ def fig_3_point_5(prob_thresh=0.5):
 
     fig, axes = plt.subplots(len(surveys), len(cols_and_bins), figsize=(16, 7), dpi=200)
     for i, survey in enumerate(surveys):
-        sim, data = load_nominal_sim_and_data(SDSS_PLUS_DES_RATE_CONFIG, survey)
+        sim, data = load_nominal_sim_and_data(config_path, survey)
         sim = sim[sim["PROB_SCONE"] > prob_thresh]
         data = data[data["PROB_SCONE"] > prob_thresh]
         print(f"{survey}: {len(data)} data, {len(sim)} sim "
@@ -660,7 +660,7 @@ def fig_3_point_5(prob_thresh=0.5):
     plt.tight_layout()
     generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
     os.makedirs(generated_figures_dir, exist_ok=True)
-    outname = generated_figures_dir / "data_vs_sim_DES_SDSS.png"
+    outname = generated_figures_dir / f"data_vs_sim_DES_SDSS{tag}.png"
     plt.savefig(outname)
     plt.close()
     print(f"Saved {outname}")
@@ -683,8 +683,9 @@ def fig_5():
 
 
 def fig_7():
+    starttime = time.time()
     run_a_cmd(DES_SDSS_SHAREDBINS, ["/home/colefmeldorf/sauron/summary_plot.png"])
-    binned_rate_plot(0)
+    binned_rate_plot(starttime)
 
 
 def fig_10():
@@ -868,21 +869,20 @@ def figure_XX(prob_thresh=0.5):
 
 
 def run_all_fig_scripts():
-    # Figure 2 is a diagram
-
-    #fig_1_left_3_left_and_8()
-    #fig_1_right_3_right_and_9()
-    #fig_3_point_5()
-    #fig_4_and_6()
-    #fig_5()
-    #fig_7()
-    #fig_10()
-    #fig_11()
-    #fig_12()
-    #fig_13()
-    fig_14()
+     # Figure 2 is a diagram
+    # fig_1_left_3_left_and_8()
+    # fig_1_right_3_right_and_9()
+    # fig_3_point_5()
+    # fig_4_and_6()
+    # fig_5()
+    # fig_7()
+    # fig_10()
+    # fig_11()
+    # fig_12()
+    # fig_13()
+    # fig_14()
     fig_15()
-    figure_XX()
+    #figure_XX()
 
 
 
