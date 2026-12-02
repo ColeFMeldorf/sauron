@@ -1,0 +1,890 @@
+import copy
+import os
+import pathlib
+import subprocess
+import sys
+import numpy as np
+import yaml
+import pandas as pd
+from matplotlib import pyplot as plt
+import time
+from tests.test_sauron import sauron_coverage_scatterplot
+from runner import LaurenNicePlots
+from scipy.optimize import nnls
+from runner import sauron_runner
+from types import SimpleNamespace
+
+from tests.test_sauron import (SDSS_ONLY_RATE_CONFIG, DES_ONLY_RATE_CONFIG, SDSS_PLUS_DES_COVERAGE_CONFIG,
+                                SDSS_PLUS_DES_RATE_CONFIG, POWER_LAW_DTD_CONFIG, APLUSB_CONFIG)
+
+config = yaml.safe_load(open(SDSS_PLUS_DES_COVERAGE_CONFIG, "r"))
+print(config)
+DES_DATALIKE_SIM = config["DES"]["DATA_IA"]["PATH"][0]
+SDSS_DATALIKE_SIM = config["SDSS"]["DATA_ALL"]["PATH"][0] # Note that one of these is Ia and the other is all.
+# is that right?
+DES_SDSS_SHAREDBINS = "/home/colefmeldorf/sauron/tests/test_configs/test_config_master_SDSS_only_lowzbins.yml"
+
+OUTPUT_DIR = pathlib.Path(__file__).parent / "output"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+
+
+# DES_DATALIKE_SIM = "/project2/rkessler/SURVEYS/" \
+#     "ROMAN/USERS/cmeldorf/D5YR_RATEPZ_NEWCC_ANALYSIS/5_MERGE/MERGE_Dsys_DATADES_SIM_IA/output/" \
+#     "PIP_D5YR_RATEPZ_NEWCC_SIM_NOMINAL_DATADESSIM_IA-0001/FITOPT000.FITRES.gz"
+# SDSS_DATALIKE_SIM = "/project2/rkessler/SURVEYS/ROMAN/USERS/cmeldorf/CFM-SDSS-JH8/5_MERGE/"\
+#     "MERGE_SDSSFIT_SDSS/output/PIP_CFM-SDSS-JH8_SDSS-0001/FITOPT000.FITRES.gz"
+HOURGLASS_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_photoz.yml"
+HOURGLASS_PROMPT_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt.yml"
+HOURGLASS_PROMPT_BINNED_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_binned.yml"
+
+
+def get_function_name():
+    return sys._getframe(2).f_code.co_name
+
+
+def fetch_from_path_and_check_new(path, starttime, caller):
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"File not found: {path}")
+    # check the file is new
+    if os.path.getmtime(path) < starttime:
+        raise RuntimeError(f"File is not new: {path}")
+    else:
+        print(f"Fetching {path}")
+    # move to ./generated_figures
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    os.makedirs(generated_figures_dir, exist_ok=True)
+    new_path = generated_figures_dir / os.path.basename(path)
+    # Check that the new path isn't already existing
+    if "summary_plot.png" in str(new_path):
+        new_path = str(new_path).split(".png")[0] + "_" + caller + ".png"
+        print(f"That path exists! Using {new_path} instead")
+
+    os.rename(path, new_path)
+    path = new_path
+    return path
+
+
+def run_a_cmd(config_path, files_to_get):
+    caller = get_function_name()
+    print(f"Running command for {caller}")
+    outpath_loc = caller + ".csv"
+    starttime = time.time()
+    outpath = OUTPUT_DIR / outpath_loc
+    sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
+    cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5", "--plot"]
+    result = subprocess.run(cmd, capture_output=False, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Command failed with exit code {result.returncode}\n"
+            f"stdout:\n{result.stdout}\n"
+            f"stderr:\n{result.stderr}"
+        )
+    print(f"Successfully ran {get_function_name()}")
+    for f in files_to_get:
+        fetch_from_path_and_check_new(outpath / f, starttime, caller)
+
+    return outpath
+
+
+def load_dataframes_and_cut(config_file, survey, base_path_sim):
+
+    files_input = yaml.safe_load(open(config_file, "r"))
+    surveys = list(files_input.keys())
+    if "FIT_OPTIONS" in surveys:
+        surveys.remove("FIT_OPTIONS")
+    print(f"Surveys found in config: {surveys}")
+    try:
+        base_path = files_input[survey]["DATA_ALL"]["PATH"]
+    except:
+        print(f"Could not find {survey} in config file {config_file}. Checking for a parent config file...")
+        parent_config_path = files_input["PARENT_CONFIG"]
+        try:
+            parent_config = yaml.safe_load(open(parent_config_path, "r"))
+        except Exception as e:
+            parent_config_path = "/home/colefmeldorf/sauron/tests/test_configs/" + parent_config_path
+            parent_config = yaml.safe_load(open(parent_config_path, "r"))
+        print(f"Found parent config file: {parent_config_path}")
+
+        base_path = parent_config[survey]["DATA_ALL"]["PATH"]
+
+    if isinstance(base_path_sim, list):
+        base_path_sim = base_path_sim[0]
+    if isinstance(base_path, list):
+        base_path = base_path[0]
+
+    sim_df = pd.read_csv(base_path_sim, sep = r"\s+", comment="#")
+    data_df = pd.read_csv(base_path, sep = r"\s+", comment="#")
+
+
+    scone_cols = [c for c in data_df.columns if "PROB_SCONE" in c]
+    if len(scone_cols) == 1:
+        scone_col = scone_cols[0]
+    else:
+        raise ValueError(f"Could not find a unique PROB_SCONE column in the data, found: {scone_cols}.")
+
+    data_df = data_df[data_df[scone_col] > 0.5]
+    data_df = data_df[data_df["x1"] > -3]
+    data_df = data_df[data_df["x1"] < 3]
+    data_df = data_df[data_df["c"] > -0.3]
+    data_df = data_df[data_df["c"] < 0.3]
+    data_df = data_df[data_df["FITPROB"] > 0.001]
+    sim_df = sim_df[sim_df["x1"] > -3]
+    sim_df = sim_df[sim_df["x1"] < 3]
+    sim_df = sim_df[sim_df["c"] > -0.3]
+    sim_df = sim_df[sim_df["c"] < 0.3]
+    sim_df = sim_df[sim_df["FITPROB"] > 0.001]
+
+    return sim_df, data_df
+
+
+def run_decontamination(config_path, survey):
+    LaurenNicePlots()
+    args = SimpleNamespace()
+    args.config = config_path
+    args.cheat_cc = False
+    runner = sauron_runner(args)
+    runner.z_bins = np.linspace(0.1, 1.0, 11)
+    datasets, surveys = runner.unpack_dataframes()
+
+    PROB_THRESH = 0.5
+
+    pulls = []
+
+    pulls = np.empty((50, len(runner.z_bins)-1))
+    all_ntrue = np.empty((50, len(runner.z_bins)-1))
+    all_ncalc = np.empty((50, len(runner.z_bins)-1))
+    for i in range(50):
+        index = i+1
+        runner.fit_args_dict["z_bins"][survey] = runner.z_bins
+        n_calc = runner.calculate_CC_contamination(PROB_THRESH, index, survey, debug=False)
+
+        n_true = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(runner.z_bins)
+        residual = n_true - n_calc
+        pull = residual / np.sqrt(n_true)
+
+        pulls[i, :] = pull
+        all_ntrue[i, :] = n_true
+        all_ncalc[i, :] = n_calc
+
+    pulls = np.array(pulls)
+
+    mean_res = np.mean(all_ntrue - all_ncalc, axis=0)
+    std_ntrue = np.std(all_ntrue, axis=0)
+    z_centers = (runner.z_bins[:-1] + runner.z_bins[1:]) / 2
+    plt.clf()
+
+
+    plt.errorbar(z_centers, mean_res, yerr=std_ntrue/np.sqrt(50), fmt='o', label='True - Calculated CC Counts')
+    plt.axhline(0, color='k', linestyle='--')
+    plt.xlabel('Redshift')
+    plt.ylabel('CC Counts')
+    plt.legend()
+
+
+def phot_redshift_plot(config_file, survey, base_path_sim):
+    LaurenNicePlots()
+
+    sim_df, data_df = load_dataframes_and_cut(config_file, survey, base_path_sim)
+    bins = np.linspace(0, 0.9, 38)
+    plt.figure(figsize = (15, 4))
+    plt.subplot(1, 3, 1)
+    try:
+        a, _, _ , _= plt.hist2d(sim_df["SIM_ZCMB"], sim_df["zHD"], bins=(bins, bins), cmap = "Blues", label = "Sim")
+    except Exception as e:
+        for col in sim_df.columns:
+            if "z" in col.lower():
+                print(f"Found column in sim_df: {col}")
+
+        raise ValueError(f"Error in plotting simulated data: {e}. Check that the columns 'SIM_ZCMB' and 'zHD' exist in the simulated dataframe.")
+    plt.plot([0, 0.9], [0, 0.9], "k--")
+    plt.xlabel("Simulated Redshift")
+    plt.ylabel("Photometric Redshift")
+    plt.title("Simulated Truth vs Recovered")
+    plt.colorbar(label = "Counts")
+    plt.subplot(1, 3, 2)
+    plt.xlabel("Spectroscopic Redshift")
+    b, _, _, _ = plt.hist2d(data_df["HOST_ZSPEC"], data_df["zHD"], bins=(bins, bins), cmap = "Reds", label = "Data")
+    plt.plot([0, 0.9], [0, 0.9], "k--")
+    plt.title("Data Spectroscopic vs Recovered")
+    plt.colorbar(label = "Counts")
+    plt.subplot(1, 3, 3)
+
+    norm_factor = np.sum(a) / np.sum(b)
+    normalized_a = a / norm_factor
+    chi = (normalized_a - b) ** 2 / (normalized_a + b)
+    chi[np.where((normalized_a + b) == 0)] = 0
+    plt.imshow((b - normalized_a).T, origin = "lower", extent = [0, 0.9, 0, 0.9], aspect = "auto", cmap = "seismic", vmin = -30, vmax = 30)
+    # vmin = -np.max(np.abs(normalized_a-b)), vmax = np.max(np.abs(normalized_a-b)))
+    plt.xlabel("Truth or Spectroscopic Redshift")
+    # plt.ylabel("Recovered/phot redshift")
+    plt.colorbar(label = "Data - Simulated Counts")
+    plt.plot([0, 0.9], [0, 0.9], "k--")
+
+
+    chi = (normalized_a - b) ** 2 / (normalized_a + b)
+    chi = chi[np.where((normalized_a + b) != 0)]
+
+    chi_2 = np.nansum((normalized_a - b) ** 2 / (normalized_a + b))
+
+    plt.title("Data - Simulation")
+
+    # Put the chi squared in a colored box in the bottom right corner
+    props = dict(boxstyle="round", facecolor="white", alpha=0.8)
+    plt.text(0.95, 0.05, r"$\chi^2$ = {:.2f}\nReduced $\chi^2$ = {:.2f}".format(chi_2, chi_2 / (len(chi))),
+    transform=plt.gca().transAxes, fontsize=10, verticalalignment="bottom", horizontalalignment="right", bbox=props)
+
+    plt.subplots_adjust(wspace = 0.4)
+    plt.tight_layout()
+    plt.suptitle("DES Photometric Redshift Performance Compared to Simulation", y = 1.02)
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    plt.savefig(generated_figures_dir / f"photometric_redshift_performance_{survey}.png")
+
+
+def fetch_binned_rate_data(starttime):
+    root_path = "/home/colefmeldorf/sauron/plots/"
+    DES_root = "binned_rate"
+    data_dict = {}
+    for ext in ["_DES.npy", "_16_DES.npy", "_84_DES.npy", "_SDSS.npy", "_16_SDSS.npy", "_84_SDSS.npy"]:
+        filepath = root_path + DES_root + ext
+        # check that the file was made after starttime
+        if os.path.exists(filepath):
+            if os.path.getmtime(filepath) > starttime:
+                data_dict[ext] = np.load(filepath)
+            else:
+                raise ValueError(f"File {filepath} is older than starttime")
+        else:
+            raise ValueError(f"Could not find {filepath}")
+
+        print("EXT:", ext)
+        print("values:", data_dict.get(ext, None))
+
+    des_median = data_dict.get("_DES.npy", None)
+    des_err = (data_dict.get("_84_DES.npy", None) - data_dict.get("_16_DES.npy", None)) / 2
+
+    sdss_median = data_dict.get("_SDSS.npy", None)
+    sdss_err = (data_dict.get("_84_SDSS.npy", None) - data_dict.get("_16_SDSS.npy", None)) / 2
+
+    overall_err = np.sqrt(des_err ** 2 + sdss_err ** 2)
+
+    return des_median, des_err, sdss_median, sdss_err, overall_err
+
+
+def binned_rate_plot(starttime):
+    des_median, des_err, sdss_median, sdss_err, overall_err = fetch_binned_rate_data(starttime)
+    LaurenNicePlots()
+    plt.figure(figsize = (7.5, 5), dpi = 200)
+    z_bins = np.linspace(0.05, 0.35, 9)
+    z_centers = (z_bins[:-1] + z_bins[1:]) / 2
+    z_centers = z_centers[:-1]
+
+    chi_2 = (sdss_median - des_median) ** 2 / overall_err ** 2
+    print("Chi-2: ", np.sum(chi_2))
+    print("dof: ", len(chi_2))
+    print("reduced Chi-2: ", np.sum(chi_2) / len(chi_2))
+
+    plt.errorbar(z_centers, sdss_median, yerr=sdss_err, fmt="o", label="SDSS")
+    plt.errorbar(z_centers, des_median, yerr=des_err, fmt="o", label="DES")
+    plt.grid()
+    plt.legend(loc = "lower right", fontsize = 14)
+    z_fine = np.linspace(0.05, 0.4, 100)
+    plt.xlabel("Redshift")
+    plt.ylabel("Volumetric Rate (SNe yr$^{-1}$ Mpc$^{-3}$)")
+
+    props = dict(boxstyle="round", facecolor="white", alpha=0.8)
+    plt.text(.69, 0.15, r"$\chi^2$ = {:.2f}\nReduced $\chi^2$ = {:.2f}".format(np.sum(chi_2), np.sum(chi_2) / len(chi_2)),
+    transform=plt.gca().transAxes, fontsize=14, verticalalignment="bottom", horizontalalignment="right", bbox=props)
+
+    plt.title("Binned Volumetric Rate Comparison between SDSS and DES", fontsize = 16, y=1.08)
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    plt.savefig(generated_figures_dir / "binned_rate_comparison.png")
+
+
+def turnover_power_law(z, x, z_turn=1):
+    alpha1, beta1, alpha2, beta2 = x
+    fJ = np.where(z < z_turn,
+                alpha1 * (1 + z)**beta1,
+                alpha2 * (1 + z)**beta2)
+    return fJ
+
+
+def binned_rate_hourglass(df):
+    LaurenNicePlots()
+
+    plt.figure(figsize=(10, 5), dpi = 200)
+
+    plt.subplot(1, 2, 1)
+    z_bins = np.linspace(0.2, 2.8, 16)
+    z_centers = 0.5 * (z_bins[1:] + z_bins[:-1])
+
+    all_results = np.zeros((len(df), len(z_centers)))
+    for row in df.iterrows():
+        rate_vals = [row[1][f"param_{i}"] for i in range(len(z_centers))]
+        all_results[row[0], :] = rate_vals
+
+    mean_rate = np.mean(all_results, axis=0)
+    percentiles = np.percentile(all_results, [16, 84], axis=0)
+
+    z_fine = np.linspace(z_centers[0], z_centers[-1], 100)
+    plt.plot(z_fine, turnover_power_law(z_fine, [2.27e-5, 1.7, 7.5e-5, -0.1]), label = "Simulated Rate", color = "gray", ls = "--")
+
+    unc_high = percentiles[1] - mean_rate
+    unc_low = mean_rate - percentiles[0]
+    plt.errorbar(z_centers, mean_rate, yerr=[unc_low, unc_high], fmt="o", color="black", label="Roman Forecast")
+    plt.xlabel("Redshift")
+    plt.ylabel("Volumetric Rate (SNe yr$^{-1}$ Mpc$^{-3}$)")
+
+    # Redshift values and symmetric errors
+    redshift = np.array([0.07, 0.19, 0.33, 0.44, 0.61, 0.81, 1.05, 1.73])
+    redshift_err = np.array([0.06, 0.06, 0.08, 0.03, 0.14, 0.07, 0.17, 0.52])
+
+    # R_Ia values with asymmetric errors [lower, upper]
+    R_Ia = np.array([0.28, 0.30, 0.38, 0.35, 0.47, 0.60, 0.76, 0.61]) *1e-4
+    R_Ia_err_lo = np.array([0.03, 0.02, 0.02, 0.04, 0.03, 0.04, 0.06, 0.10])*1e-4
+    R_Ia_err_hi = np.array([0.04, 0.02, 0.02, 0.05, 0.03, 0.04, 0.06, 0.14])*1e-4
+
+    # plt.errorbar expects asymmetric errors as shape (2, N): [lower, upper]
+    R_Ia_err = np.array([R_Ia_err_lo, R_Ia_err_hi])
+
+    plt.errorbar(redshift, R_Ia, xerr=redshift_err, yerr=R_Ia_err, fmt="o", label = "S20 Data Compendium")
+    plt.legend(loc="lower right")
+    ########################################################################
+
+    plt.subplot(1, 2, 2)
+    plt.grid(True)
+    plt.errorbar(redshift, (R_Ia_err_hi + R_Ia_err_lo)/2, xerr=redshift_err, fmt="o", label="S20 Data Compendium")
+    mean_err = (unc_high + unc_low) / 2
+    plt.errorbar(z_centers, mean_err, xerr  = np.diff(z_centers)[0]/2, fmt="o", color="black", label="Roman Forecast")
+    plt.ylabel(r"1$\sigma$ Uncertainty in Rate (SNe yr$^{-1}$ Mpc$^{-3}$)")
+    plt.xlabel("Redshift")
+    plt.legend()
+    plt.ylim(0, 1.5e-5)
+    plt.suptitle("Roman Forecast vs. S20 Data Compendium ", fontsize = 16)
+    plt.tight_layout()
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    plt.savefig(generated_figures_dir / "roman_forecast_vs_s20_data_compendium.png")
+
+
+from dtd_functions import csfr_double_power_law_uncorrected, build_response_matrix, recover_dtd
+
+
+def SNR(t, eta_Ia, fP):
+    K = 7.132
+    # t is measured in Gyr
+    rate = np.zeros_like(t)
+    rate = np.atleast_1d(rate)  # Ensure rate is at least 1D
+
+    if len(rate) == 1:
+        if t < 0.04:
+            rate = 0
+        elif 0.04 <= t < 0.5:
+            rate = eta_Ia * fP * K / (1 - fP)
+        else:  # t >= 0.5
+            rate = eta_Ia * t**-1
+        return rate
+
+    rate[t < 0.04] = 0
+    rate[(0.04 <= t) & (t < 0.5)] = eta_Ia * fP * K / (1 - fP)
+    rate[t >= 0.5] = eta_Ia * t[t >= 0.5]**-1
+
+    return rate
+
+
+def binned_dtd_plot(df):
+    LaurenNicePlots()
+    # z_bins = np.linspace(0.2, 2.8, 16)
+    z_sn_edges = np.load(r"/home/colefmeldorf/sauron/plots/z_bin_edges_HOURGLASS.npy")
+    z_centers = 0.5 * (z_sn_edges[1:] + z_sn_edges[:-1])
+    print("df shape:", df.shape)
+    plt.figure(figsize=(4, 4), dpi = 300)
+
+    for k, tau_edges_Gyr in enumerate([[0.04, 0.42, 2.4, 14]]):
+        tau_edges_Gyr = np.array(tau_edges_Gyr)
+        # covariance_matrix = np.load(r"C:\Users\cmeldorf\Downloads\cov_mat_in_rate_HOURGLASS_.npy")
+        # measured_rate = np.load(r"C:\Users\cmeldorf\Downloads\binned_rate_HOURGLASS_new.npy")
+
+        all_results = np.zeros((len(df), len(z_centers)))
+        for row in df.iterrows():
+            rate_vals = [row[1][f"param_{i}"] for i in range(len(z_centers))]
+            all_results[row[0], :] = rate_vals
+
+        print(all_results)
+        print("all_results shape:", all_results.shape)
+        mean_rate = np.mean(all_results, axis=0)
+        percentiles = np.percentile(all_results, [16, 84], axis=0)
+        measured_84 = percentiles[1]
+        measured_16 = percentiles[0]
+        measured_rate = mean_rate
+
+
+
+        z_csfr_edges = np.linspace(0.001, 4.0, 400)  # fine grid, edges
+        z_csfr_center = 0.5 * (z_csfr_edges[:-1] + z_csfr_edges[1:])
+
+        psi_csfr_peryr = csfr_double_power_law_uncorrected(z_csfr_center)
+        psi_csfr = psi_csfr_peryr
+
+        # print("z_sn_edges:", z_sn_edges[:5])
+        # print("z_csfr_edges:", z_csfr_edges[:5])
+        # print("psi_csfr:", psi_csfr[5])
+        # print("tau_edges_Gyr:", tau_edges_Gyr[:5])
+
+
+        A, t_sn_center = build_response_matrix(
+            z_sn_edges, z_csfr_edges, psi_csfr, tau_edges_Gyr
+        )
+
+        sigma = (measured_84 - measured_16) / 2
+        # print("measured_rate:", measured_rate)
+        # print("measured_84", measured_84)
+        # print("measured_16", measured_16)
+        print("measured rate", np.shape(measured_rate))
+        print("sigma", np.shape(sigma))
+        print("A shape", np.shape(A))
+        Phi, cov_analytic = recover_dtd_weighted(measured_rate, sigma, A, nonnegative=True)
+
+
+        print("Delay bins (Gyr):     ", list(zip(tau_edges_Gyr[:-1], tau_edges_Gyr[1:])))
+        print("Recovered Phi with weights (SNe/Msun/Gyr):", Phi)
+        print("Analytic covariance matrix:\n", cov_analytic)
+        print("errors on recovered Phi:", np.sqrt(np.diag(cov_analytic)))
+
+        print("Recover dtd no weights")
+
+        Phi_no_weights = recover_dtd(measured_rate, A, nonnegative=True)
+
+        tau_centers = 0.5 * (tau_edges_Gyr[:-1] + tau_edges_Gyr[1:])
+        tau_widths = np.diff(tau_edges_Gyr)
+        print("tau_centers:", tau_centers)
+        plt.errorbar(
+            tau_centers, Phi, yerr=np.sqrt(np.diag(cov_analytic)), label="Recovered DTD", lw = 2, color = "C" + str(k)
+        )
+
+        print("Recovered phi with weights:", Phi)
+        print("Phi errors:", np.sqrt(np.diag(cov_analytic)))
+
+        eta_val = 1.38e-4    # strip the astropy unit once here
+        fP = 0.59
+        t = np.linspace(0, 10, 100000)
+
+        plt.yscale("log")
+        plt.xscale("log")
+        plt.xlim(0.04, 10)
+        plt.title("Recovered DTD vs True DTD")
+        plt.xlabel("Delay time (Gyr)")
+        plt.ylabel(r"$\Phi(\tau)$ [SNe / M$_\odot$ / Gyr]")
+        plt.legend()
+
+        z_sn_edges_fine = np.linspace(0, 3, 100)
+
+        psi_csfr_peryr = csfr_double_power_law_uncorrected(z_csfr_center)
+        psi_csfr = psi_csfr_peryr
+        A, t_sn_center = build_response_matrix(
+            z_sn_edges, z_csfr_edges, psi_csfr, tau_edges_Gyr
+        )
+
+        simulated_rate = SNR(t_sn_center, eta_val, fP) * 1e-9  # convert to SNe/yr/Mpc^3
+        sigma = 0.001 * simulated_rate  # 10% uncertainty
+        Phi, cov_analytic = recover_dtd_weighted(measured_rate, sigma, A, nonnegative=True)
+        for t in range(len(tau_edges_Gyr)-1):
+            tau_lo = tau_edges_Gyr[t]
+            tau_hi = tau_edges_Gyr[t+1]
+            print(f"phi t {Phi[t]}")
+            if t == 0:
+                label = "True DTD binned"
+            else:
+                label = None
+            plt.plot([tau_lo, tau_hi], [Phi[t], Phi[t]], "--", color = "C" + str(k), lw = 1, zorder = 10, label = label)
+
+    plt.legend()
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    plt.savefig(generated_figures_dir / "roman_forecast_binned_dtd.png")
+    print("saved to", generated_figures_dir / "roman_forecast_binned_dtd.png")
+
+
+def recover_dtd_weighted(R_sn_peryr, sigma_R_peryr, A, nonnegative=True):
+    """ Same as recover_dtd, but downweights noisy SN rate bins using their
+    reported uncertainty sigma_R_peryr (same units as R_sn_peryr).
+
+    Internally this "whitens" the system: divide every row of A and the
+    corresponding entry of R by sigma_i, which turns weighted least
+    squares into ordinary least squares on the rescaled system. This is
+    also the correct way to feed uncertainty into nnls, since nnls has
+    no native `sigma=` argument.
+
+    Returns
+    -------
+    Phi        : recovered DTD, SNe/Msun/Gyr
+    cov_analytic : (n_dtd, n_dtd) covariance matrix, valid ONLY for the
+                   unconstrained (nonnegative=False) solution, or for the
+                   nonnegative solution if you've separately confirmed no
+                   bin is sitting at the Phi_j = 0 boundary.
+    """
+    R_perGyr = R_sn_peryr * 1e9
+    sigma_perGyr = sigma_R_peryr * 1e9
+
+    # plt.errorbar(np.linspace(0,1,len(R_perGyr)), R_perGyr, yerr=sigma_perGyr, fmt='o')
+    # plt.savefig("R_perGyr_vs_sigma_perGyr.png")
+    # plt.close()
+
+    # whiten: divide each equation by its uncertainty
+    A_w = A / sigma_perGyr[:, None]
+    R_w = R_perGyr / sigma_perGyr
+
+    if nonnegative:
+        Phi, resid = nnls(A_w, R_w)
+    else:
+        Phi, *_ = np.linalg.lstsq(A_w, R_w, rcond=None)
+    print("Phi:", Phi)
+    # analytic covariance: (A_w^T A_w)^-1  (equivalent to (A^T C^-1 A)^-1)
+    cov_analytic = np.linalg.inv(A_w.T @ A_w)
+
+    return Phi, cov_analytic
+
+
+def fig_1_left_3_left_and_8():
+    run_a_cmd(DES_ONLY_RATE_CONFIG,
+    ["/home/colefmeldorf/sauron/plots/efficiency_matrix_DES.png",
+    "/home/colefmeldorf/sauron/summary_plot.png",
+    "/home/colefmeldorf/sauron/debug_plots/sanity_check_counts_DES.png"])
+
+
+def fig_1_right_3_right_and_9():
+    run_a_cmd(SDSS_ONLY_RATE_CONFIG,
+     ["/home/colefmeldorf/sauron/plots/efficiency_matrix_SDSS.png",
+     "/home/colefmeldorf/sauron/summary_plot.png",
+     "/home/colefmeldorf/sauron/debug_plots/sanity_check_counts_SDSS.png"])
+
+
+def _get_scone_col(df):
+    potentials = [c for c in df.columns if "SCONE" in c]
+    if len(potentials) == 1:
+        return potentials[0]
+    if "PROB_SCONE" in potentials:
+        return "PROB_SCONE"
+    raise ValueError(f"Could not find a unique SCONE column, found {potentials}")
+
+
+def _first_path(entry):
+    path = entry["PATH"] if isinstance(entry, dict) else entry
+    return path[0] if isinstance(path, list) else path
+
+
+def _read_fitres(path):
+    df = pd.read_csv(path, sep=r"\s+", comment="#")
+    df["PROB_SCONE"] = df[_get_scone_col(df)]
+    return df
+
+
+def _apply_config_cuts(df, survey_cfg, zcol="zHD"):
+    """Apply the survey's CUTS block (lo, hi per column) and its MIN_Z/MAX_Z range."""
+    for col, bounds in survey_cfg.get("CUTS", {}).items():
+        lo, hi = [float(b) for b in str(bounds).split(",")]
+        df = df[(df[col] > lo) & (df[col] < hi)]
+    fit_opts = survey_cfg["FIT_OPTIONS"]
+    df = df[(df[zcol] > fit_opts["MIN_Z"]) & (df[zcol] < fit_opts["MAX_Z"])]
+    return df
+
+
+def load_nominal_sim_and_data(config_path, survey):
+    """Return (sim_all, data) for a survey from a sauron config, with cuts applied.
+    Sim is SIM_ALL if present, otherwise SIM_IA + SIM_CC concatenated."""
+    cfg = yaml.safe_load(open(config_path, "r"))[survey]
+    if "SIM_ALL" in cfg:
+        sim = _read_fitres(_first_path(cfg["SIM_ALL"]))
+    else:
+        sim = pd.concat([_read_fitres(_first_path(cfg["SIM_IA"])),
+                         _read_fitres(_first_path(cfg["SIM_CC"]))], ignore_index=True)
+    data = _read_fitres(_first_path(cfg["DATA_ALL"]))
+    return _apply_config_cuts(sim, cfg), _apply_config_cuts(data, cfg)
+
+
+def data_vs_sim_histogram(ax, sim, data, col, bins):
+    """Sim (All / Ia / CC) normalized to the number of data events, with data as points.
+    Same normalization and chi^2 as simple_histogram_plot in DES_SDSS_comparison_plots.py."""
+    w = len(data) / len(sim)
+    is_ia = np.isin(sim["SIM_GENTYPE"], [1])
+
+    n_sim, _ = np.histogram(sim[col], bins=bins)
+    n_ia, _ = np.histogram(sim[col][is_ia], bins=bins)
+    n_cc, _ = np.histogram(sim[col][~is_ia], bins=bins)
+    n_data, _ = np.histogram(data[col], bins=bins)
+
+    ax.stairs(w * n_sim, bins, label="Sim All", color="C0", lw=1.5)
+    ax.stairs(w * n_ia, bins, label="Sim Ia", color="C1")
+    ax.stairs(w * n_cc, bins, label="Sim CC", color="C2")
+    centers = 0.5 * (bins[:-1] + bins[1:])
+    ax.errorbar(centers, n_data, yerr=np.sqrt(n_data), fmt="o", ms=3, color="black", label="Data")
+
+    # chi^2 with data Poisson + scaled sim Poisson errors (empty bins get err = 1)
+    data_err = np.sqrt(n_data).astype(float)
+    sim_err = np.sqrt(n_sim) * w
+    data_err[data_err == 0] = 1
+    sim_err[sim_err == 0] = 1
+    chisq = np.nansum((n_data - w * n_sim) ** 2 / (data_err ** 2 + sim_err ** 2))
+    dof = len(n_data)
+    ax.text(0.03, 0.97, rf"$\chi^2$/dof = {chisq:.1f}/{dof}", transform=ax.transAxes,
+            ha="left", va="top", fontsize=9)
+    print(f"  {col}: chi^2 = {chisq:.2f}, dof = {dof}, sim norm = {w:.4f}")
+
+    ax.set_yscale("log")
+    ax.set_xlabel(col)
+
+
+def fig_3_point_5(prob_thresh=0.5):
+    """Data vs. sim distributions of x1, c, PROB_SCONE and FITPROB for DES and SDSS,
+    for all SNe passing the nominal cuts (CUTS + redshift range in the master config)
+    and PROB_SCONE > prob_thresh (same threshold as --prob_thresh in run_a_cmd)."""
+    LaurenNicePlots()
+    cols_and_bins = [
+        ("x1", np.linspace(-3, 3, 21)),
+        ("c", np.linspace(-0.3, 0.3, 21)),
+        ("PROB_SCONE", np.linspace(prob_thresh, 1, 11)),
+        ("FITPROB", np.linspace(0, 1, 21)),
+    ]
+    surveys = ["DES", "SDSS"]
+
+    fig, axes = plt.subplots(len(surveys), len(cols_and_bins), figsize=(16, 7), dpi=200)
+    for i, survey in enumerate(surveys):
+        sim, data = load_nominal_sim_and_data(SDSS_PLUS_DES_RATE_CONFIG, survey)
+        sim = sim[sim["PROB_SCONE"] > prob_thresh]
+        data = data[data["PROB_SCONE"] > prob_thresh]
+        print(f"{survey}: {len(data)} data, {len(sim)} sim "
+              f"({np.isin(sim['SIM_GENTYPE'], [1]).sum()} Ia) passing cuts")
+        for j, (col, bins) in enumerate(cols_and_bins):
+            data_vs_sim_histogram(axes[i, j], sim, data, col, bins)
+        axes[i, 0].set_ylabel(f"{survey}\nCounts")
+    fig.suptitle(rf"Data vs. sim, $P_{{\rm Ia}}$ > {prob_thresh}")
+    axes[0, -1].legend(loc="lower right", fontsize=8)
+
+    plt.tight_layout()
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    os.makedirs(generated_figures_dir, exist_ok=True)
+    outname = generated_figures_dir / "data_vs_sim_DES_SDSS.png"
+    plt.savefig(outname)
+    plt.close()
+    print(f"Saved {outname}")
+
+
+def fig_4_and_6():
+    outpath = run_a_cmd(SDSS_PLUS_DES_COVERAGE_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+
+    df = pd.read_csv(outpath)
+    df = df[df["survey"].str.contains("combined")]
+    sauron_coverage_scatterplot(df,
+    outpath=generated_figures_dir / "test_coverage_sys_scatter_SDSS_plus_DES.png")
+
+
+
+def fig_5():
+    phot_redshift_plot(DES_ONLY_RATE_CONFIG, "DES", base_path_sim = DES_DATALIKE_SIM)
+    phot_redshift_plot(SDSS_ONLY_RATE_CONFIG, "SDSS", base_path_sim = SDSS_DATALIKE_SIM)
+
+
+def fig_7():
+    run_a_cmd(DES_SDSS_SHAREDBINS, ["/home/colefmeldorf/sauron/summary_plot.png"])
+    binned_rate_plot(0)
+
+
+def fig_10():
+    run_a_cmd(SDSS_PLUS_DES_RATE_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+
+
+def fig_11():
+    run_a_cmd(POWER_LAW_DTD_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+
+
+def fig_12():
+    run_a_cmd(APLUSB_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+
+
+def fig_13():
+    outpath = run_a_cmd(HOURGLASS_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+    binned_rate_hourglass(pd.read_csv(outpath))
+
+
+def fig_14():
+    run_a_cmd(HOURGLASS_PROMPT_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+
+
+def fig_15():
+    outpath = run_a_cmd(HOURGLASS_PROMPT_BINNED_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"] )
+    binned_dtd_plot(pd.read_csv(outpath))
+
+
+# Spectroscopic TYPE codes in the data FITRES files.
+#   SDSS: Sako+18 Table 3 (SNDATA_ROOT/lcmerge/SDSS_allCandidates+BOSS/*.README).
+#         Ia = SNIa (118, 120); CC = SNIb (111, 115), SNIc (112), SNII (113, 117).
+#         Photometric types (101-106), SNIa? (119), SLSN (114), AGN (110), Variable (5), Unknown (0) are excluded.
+#   DES:  SNTYPE key (SNDATA_ROOT/lcmerge/DES-SN5YR/DES-SN5YR_DES/*.README).
+#         Ia = SNIa (1); CC = SNIIb (23), SNII (29), SNIb (32), SNIc (33), SNIbc (39).
+#         Uncertain "?" types (1xx), SNIa-pec (4), SNI (5), SLSN, AGN, TDE, M-star and NO_TYPE (0) are excluded.
+SPEC_TYPE_COL = "TYPE"
+SPEC_TYPES = {
+    "SDSS": {"IA": [118, 120], "CC": [111, 112, 113, 115, 117]},
+    "DES": {"IA": [1], "CC": [23, 29, 32, 33, 39]},
+}
+
+
+def _masked_z_counts(dataset, mask, z_bins, prob_thresh=None):
+    """z_counts of an SN_dataset restricted to a boolean mask over its rows."""
+    sub = copy.copy(dataset)
+    sub.df = dataset.df[mask]
+    if prob_thresh is not None:
+        sub.df = sub.df[sub.prob_scone() > prob_thresh]
+    if len(sub.df) == 0:  # binned_statistic can't handle an empty sample
+        return np.zeros(len(z_bins) - 1)
+    return sub.z_counts(z_bins)
+
+
+def spec_confirmed_decontamination(config_path, prob_thresh=0.5):
+    """Run only the spectroscopically confirmed (Ia + CC) data through sauron's cuts and CC decontamination step.
+
+    Returns {survey: dict of per-z-bin arrays} with the true spec-Ia counts and the sauron-predicted Ia counts
+    (CUTS, then SCONE cut, then the sim bias correction in calculate_CC_contamination)."""
+    args = SimpleNamespace(config=config_path, cheat_cc=False, prob_thresh=prob_thresh, plot=False, debug=False)
+    runner = sauron_runner(args)
+    # Tell SN_dataset to load the spec-type column for DATA_ALL (it only keeps it if SPEC_IA_VALS is set).
+    cfg = copy.deepcopy(runner.config)
+    for survey, types in SPEC_TYPES.items():
+        if survey in cfg:
+            cfg[survey]["DATA_ALL"]["SPEC_IA_VALS"] = types["IA"]
+            cfg[survey]["DATA_ALL"]["SPEC_TYPE_COL"] = SPEC_TYPE_COL
+    runner._config = cfg
+
+    runner.parse_global_fit_options()
+    runner.unpack_dataframes()
+
+    results = {}
+    for survey in runner.surveys:
+        if survey not in SPEC_TYPES:
+            print(f"No spec types defined for {survey}, skipping.")
+            continue
+        ia_vals, cc_vals = SPEC_TYPES[survey]["IA"], SPEC_TYPES[survey]["CC"]
+        index = 1  # Real data has a single DATA_ALL file.
+        data_key = f"{survey}_DATA_ALL_{index}"
+        data = runner.datasets[data_key]
+        if data.spec_type_col is None:
+            raise ValueError(f"Spec type column '{SPEC_TYPE_COL}' was not loaded for {data_key}.")
+
+        # Keep only spec-confirmed Ia and CC, then apply the same cuts as sauron.py.
+        n_before = len(data.df)
+        data.df = data.df[data.df[SPEC_TYPE_COL].isin(ia_vals + cc_vals)]
+        print(f"{survey}: kept {len(data.df)} / {n_before} data SNe with a spec Ia or CC type")
+        runner.apply_cuts(survey, subset_version=True)
+        runner.apply_cuts(survey)
+
+        data = runner.datasets[data_key]  # apply_cut rebinds .df, the object is the same
+        z_bins = runner.fit_args_dict["z_bins"][survey]
+        is_ia = data.df[SPEC_TYPE_COL].isin(ia_vals)
+
+        # The decontamination step itself (CC cut + bias correction), exactly as sauron runs it.
+        n_pred = np.asarray(runner.calculate_CC_contamination(prob_thresh, index, survey), dtype=float)
+
+        # Pieces for bookkeeping.
+        n_true = _masked_z_counts(data, is_ia, z_bins)
+        n_cc = _masked_z_counts(data, ~is_ia, z_bins)
+        n_ia_scone = _masked_z_counts(data, is_ia, z_bins, prob_thresh)
+        n_cc_scone = _masked_z_counts(data, ~is_ia, z_bins, prob_thresh)
+        n_scone = n_ia_scone + n_cc_scone
+        bias = runner.datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=prob_thresh) / \
+            runner.datasets[f"{survey}_SIM_IA"].z_counts(z_bins)
+        bias = np.nan_to_num(bias, nan=1.0, posinf=1.0, neginf=1.0)
+        if not np.allclose(n_scone / bias, n_pred):
+            print(f"WARNING: {survey} n_scone / bias_correction does not reproduce calculate_CC_contamination; "
+                  "the table below may not match the method sauron used.")
+
+        table = pd.DataFrame({
+            "z_lo": z_bins[:-1], "z_hi": z_bins[1:],
+            "N_Ia_true": n_true, "N_CC_true": n_cc,
+            "N_Ia_scone": n_ia_scone, "N_CC_scone": n_cc_scone,
+            "bias_corr": bias, "N_Ia_pred": n_pred,
+            "pred-true": n_pred - n_true,
+        })
+        print(f"\n{survey} spec-confirmed sample, PROB_SCONE > {prob_thresh}:\n"
+              f"{table.to_string(index=False, float_format=lambda v: f'{v:.3f}')}")
+        print(f"{survey} totals: true Ia = {n_true.sum():.0f}, predicted Ia = {n_pred.sum():.1f} "
+              f"(ratio {n_pred.sum() / n_true.sum():.3f}); CC before SCONE cut = {n_cc.sum():.0f}, "
+              f"CC passing SCONE = {n_cc_scone.sum():.0f}, Ia lost to SCONE = {(n_true - n_ia_scone).sum():.0f}\n")
+
+        results[survey] = dict(z_bins=z_bins, n_true=n_true, n_pred=n_pred, n_scone=n_scone, n_cc=n_cc,
+                               n_cc_scone=n_cc_scone, n_ia_scone=n_ia_scone, bias=bias, table=table)
+    return results
+
+
+def figure_XX(prob_thresh=0.5):
+    """Spectroscopically confirmed data only: number of true SNe Ia (from spec typing) vs. the number of SNe Ia
+    sauron predicts after the CUTS, the SCONE cut and the bias correction of the CC decontamination step."""
+    results = spec_confirmed_decontamination(SDSS_PLUS_DES_RATE_CONFIG, prob_thresh=prob_thresh)
+    LaurenNicePlots()
+
+    surveys = list(results.keys())
+    fig, axes = plt.subplots(2, len(surveys), figsize=(6 * len(surveys), 6.5), dpi=200, sharex="col",
+                             gridspec_kw={"height_ratios": [3, 1.3]}, squeeze=False)
+    for j, survey in enumerate(surveys):
+        r = results[survey]
+        z_bins = r["z_bins"]
+        z_centers = 0.5 * (z_bins[:-1] + z_bins[1:])
+        dz = 0.15 * np.diff(z_bins)
+        ax, ax_res = axes[0, j], axes[1, j]
+
+        # Prediction as a histogram; real (spec-typed) data as points with Poisson errors.
+        ax.stairs(r["n_pred"], z_bins, color="C3", lw=2, label="Predicted Ia (cuts + SCONE + bias corr.)")
+        ax.errorbar(z_centers - dz, r["n_true"], yerr=np.sqrt(r["n_true"]), fmt="o", ms=5, color="black",
+                    label="True Ia (spec)")
+        has_cc = r["n_cc"] > 0  # skip empty CC bins so they don't clutter the zero line
+        ax.errorbar(z_centers[has_cc] + dz[has_cc], r["n_cc"][has_cc], yerr=np.sqrt(r["n_cc"][has_cc]), fmt="^",
+                    ms=5, color="C2", label="True CC (spec)")
+        ax.set_ylabel("Counts")
+        ax.set_title(survey)
+        ax.text(0.97, 0.97,
+                f"True Ia: {r['n_true'].sum():.0f}\nPredicted Ia: {r['n_pred'].sum():.1f}\n"
+                f"CC passing SCONE: {r['n_cc_scone'].sum():.0f} / {r['n_cc'].sum():.0f}",
+                transform=ax.transAxes, ha="right", va="top", fontsize=9,
+                bbox=dict(boxstyle="round", facecolor="white", alpha=0.8))
+
+        # Same pull definition as run_decontamination: (pred - true) / sqrt(true).
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pull = (r["n_pred"] - r["n_true"]) / np.sqrt(r["n_true"])
+        ax_res.plot(z_centers, pull, "s", ms=5, color="C3")
+        ax_res.axhline(0, color="k", ls="--", lw=1)
+        ax_res.set_xlabel("Redshift")
+        ax_res.set_ylabel(r"(Pred $-$ True) / $\sqrt{\rm True}$")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", ncol=len(labels), fontsize=9, bbox_to_anchor=(0.5, 0.95))
+    fig.suptitle("Spectroscopically confirmed SNe: true vs. predicted Ia after CC decontamination")
+    plt.tight_layout(rect=(0, 0, 1, 0.92))
+
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    os.makedirs(generated_figures_dir, exist_ok=True)
+    outname = generated_figures_dir / "spec_confirmed_CC_decontamination.png"
+    plt.savefig(outname)
+    plt.close()
+    for survey in surveys:
+        results[survey]["table"].to_csv(OUTPUT_DIR / f"spec_confirmed_CC_decontamination_{survey}.csv", index=False)
+    print(f"Saved {outname}")
+    return results
+
+
+def run_all_fig_scripts():
+    # Figure 2 is a diagram
+
+    #fig_1_left_3_left_and_8()
+    #fig_1_right_3_right_and_9()
+    #fig_3_point_5()
+    #fig_4_and_6()
+    #fig_5()
+    #fig_7()
+    #fig_10()
+    #fig_11()
+    #fig_12()
+    #fig_13()
+    fig_14()
+    fig_15()
+    figure_XX()
+
+
+
+if __name__ == "__main__":
+    run_all_fig_scripts()
