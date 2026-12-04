@@ -2443,8 +2443,9 @@ class sauron_runner:
         rows.append((f"{dataset.z_col} in [{z_bins[0]:g}, {z_bins[-1]:g}] (fit z range)",
                      *self._cut_flow_counts(dataset, z_mask)))
 
-        # SCONE threshold, as used by z_counts(prob_thresh=...) in the fit.
-        prob_thresh = None if self.args.cheat_cc else self.args.prob_thresh
+        # SCONE threshold, as used by z_counts(prob_thresh=...) in the fit. args built by hand (e.g. in tests)
+        # may not set prob_thresh; then the SCONE row is left out of this (logging-only) table.
+        prob_thresh = None if getattr(self.args, "cheat_cc", False) else getattr(self.args, "prob_thresh", None)
         if prob_thresh is not None and dataset.scone_col is not None:
             scone_mask = z_mask & (dataset.prob_scone() > prob_thresh)
             rows.append((f"{dataset.scone_col} > {prob_thresh:g} (fit)",
