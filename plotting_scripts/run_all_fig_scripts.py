@@ -186,8 +186,13 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
     LaurenNicePlots()
 
     sim_df, data_df = load_dataframes_and_cut(config_file, survey, base_path_sim)
-    bins = np.linspace(0, 0.9, 38)
-    plt.figure(figsize = (15, 4))
+    if survey == "DES":
+        bins = np.linspace(0.1, 0.9, 38)
+    if survey == "SDSS":
+        bins = np.linspace(0.05, 0.35, 19)
+    lowbin = np.min(bins)
+    hibin = np.max(bins)
+    plt.figure(figsize = (16, 4))
     plt.subplot(1, 3, 1)
     try:
         a, _, _ , _= plt.hist2d(sim_df["SIM_ZCMB"], sim_df["zHD"], bins=(bins, bins), cmap = "Blues", label = "Sim")
@@ -197,7 +202,7 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
                 print(f"Found column in sim_df: {col}")
 
         raise ValueError(f"Error in plotting simulated data: {e}. Check that the columns 'SIM_ZCMB' and 'zHD' exist in the simulated dataframe.")
-    plt.plot([0, 0.9], [0, 0.9], "k--")
+    plt.plot([lowbin, hibin], [lowbin, hibin], "k--")
     plt.xlabel("Simulated Redshift")
     plt.ylabel("Photometric Redshift")
     plt.title("Simulated Truth vs Recovered")
@@ -205,7 +210,7 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
     plt.subplot(1, 3, 2)
     plt.xlabel("Spectroscopic Redshift")
     b, _, _, _ = plt.hist2d(data_df["HOST_ZSPEC"], data_df["zHD"], bins=(bins, bins), cmap = "Reds", label = "Data")
-    plt.plot([0, 0.9], [0, 0.9], "k--")
+    plt.plot([lowbin, hibin], [lowbin, hibin], "k--")
     plt.title("Data Spectroscopic vs Recovered")
     plt.colorbar(label = "Counts")
     plt.subplot(1, 3, 3)
@@ -214,12 +219,12 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
     normalized_a = a / norm_factor
     chi = (normalized_a - b) ** 2 / (normalized_a + b)
     chi[np.where((normalized_a + b) == 0)] = 0
-    plt.imshow((b - normalized_a).T, origin = "lower", extent = [0, 0.9, 0, 0.9], aspect = "auto", cmap = "seismic", vmin = -30, vmax = 30)
+    plt.imshow((b - normalized_a).T, origin = "lower", extent = [lowbin, hibin, lowbin, hibin], aspect = "auto", cmap = "seismic", vmin = -30, vmax = 30)
     # vmin = -np.max(np.abs(normalized_a-b)), vmax = np.max(np.abs(normalized_a-b)))
     plt.xlabel("Truth or Spectroscopic Redshift")
     # plt.ylabel("Recovered/phot redshift")
     plt.colorbar(label = "Data - Simulated Counts")
-    plt.plot([0, 0.9], [0, 0.9], "k--")
+    plt.plot([lowbin, hibin], [lowbin, hibin], "k--")
 
 
     chi = (normalized_a - b) ** 2 / (normalized_a + b)
@@ -231,14 +236,15 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
 
     # Put the chi squared in a colored box in the bottom right corner
     props = dict(boxstyle="round", facecolor="white", alpha=0.8)
-    plt.text(0.95, 0.05, r"$\chi^2$ = {:.2f}\nReduced $\chi^2$ = {:.2f}".format(chi_2, chi_2 / (len(chi))),
+    # $\chi^2$ = {:.2f}\n
+    plt.text(0.95, 0.05, r"Reduced $\chi^2$ = {:.2f}".format(chi_2 / (len(chi))),
     transform=plt.gca().transAxes, fontsize=10, verticalalignment="bottom", horizontalalignment="right", bbox=props)
 
     plt.subplots_adjust(wspace = 0.4)
-    plt.tight_layout()
+    #plt.tight_layout()
     plt.suptitle("DES Photometric Redshift Performance Compared to Simulation", y = 1.02)
     generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
-    plt.savefig(generated_figures_dir / f"photometric_redshift_performance_{survey}.png")
+    plt.savefig(generated_figures_dir / f"photometric_redshift_performance_{survey}.png", bbox_inches='tight')
 
 
 def fetch_binned_rate_data(starttime):
@@ -666,6 +672,103 @@ def fig_3_point_5(prob_thresh=0.5, config_path=SDSS_PLUS_DES_RATE_CONFIG, tag=""
     print(f"Saved {outname}")
 
 
+def cc_decontamination_residuals(config_path, survey, prob_thresh=0.5, apply_cuts=True):
+    """Run the CC decontamination step on every simulated data-like realization of one survey, and compare the
+    decontaminated counts to the true number of SNe Ia in each realization (as in test_cc_decontam).
+
+    Only `survey` is loaded from the config, so each survey is handled independently. z bins come from the
+    survey's FIT_OPTIONS. If apply_cuts, the config's SUBSET and CUTS are applied first, as sauron.py does.
+
+    Returns z_centers, mean_res, std_ntrue (per z bin, over realizations) and n_datasets."""
+    args = SimpleNamespace(config=config_path, cheat_cc=False, prob_thresh=prob_thresh, plot=False, debug=False)
+    runner = sauron_runner(args)
+    full_cfg = runner.config
+    cfg = {"FIT_OPTIONS": copy.deepcopy(full_cfg.get("FIT_OPTIONS", {})), survey: copy.deepcopy(full_cfg[survey])}
+
+    survey_cfg = cfg[survey]
+    has_data_ia = "DATA_IA" in survey_cfg
+    if not has_data_ia:
+        # Only DATA_ALL (e.g. SDSS): get the true Ia from the sim type column. cheat_cc=True makes
+        # _load_survey_datasets split DATA_ALL into DATA_IA, which needs SNTYPECOL / IA_VALS on DATA_ALL;
+        # take them from SIM_ALL if the config doesn't give them (the data-like files are sims too).
+        data_cfg = survey_cfg["DATA_ALL"]
+        data_cfg.setdefault("SNTYPECOL", survey_cfg["SIM_ALL"]["SNTYPECOL"])
+        data_cfg.setdefault("IA_VALS", survey_cfg["SIM_ALL"]["IA_VALS"])
+        runner.args.cheat_cc = True
+    runner._config = cfg
+
+    runner.unpack_dataframes()
+    # Same as test_cc_decontam_SDSS: cheat only to build DATA_IA, then decontaminate for real.
+    runner.args.cheat_cc = False
+
+    if apply_cuts:
+        runner.apply_cuts(survey, subset_version=True)
+        runner.apply_cuts(survey)
+
+    z_bins = runner.fit_args_dict["z_bins"][survey]
+    n_datasets = runner.fit_args_dict["n_datasets"][survey]
+    all_ntrue = np.empty((n_datasets, len(z_bins) - 1))
+    all_ncalc = np.empty((n_datasets, len(z_bins) - 1))
+    for i in range(n_datasets):
+        index = i + 1
+        all_ncalc[i, :] = runner.calculate_CC_contamination(prob_thresh, index, survey, debug=False)
+        all_ntrue[i, :] = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(z_bins)
+
+    mean_res = np.mean(all_ntrue - all_ncalc, axis=0)
+    std_ntrue = np.std(all_ntrue, axis=0)
+    z_centers = (z_bins[:-1] + z_bins[1:]) / 2
+
+    pulls = (all_ntrue - all_ncalc) / np.sqrt(all_ntrue)
+    print(f"{survey}: {n_datasets} realizations, z_bins = {z_bins}")
+    print(f"{survey}: mean residual (true - calc) per bin = {mean_res}")
+    print(f"{survey}: mean pull per bin = {np.mean(pulls, axis=0)} (test tolerance {1 / np.sqrt(n_datasets):.3f})")
+    return z_centers, mean_res, std_ntrue, n_datasets
+
+
+def cc_decontamination_plot(config_path=SDSS_PLUS_DES_COVERAGE_CONFIG, prob_thresh=0.5, apply_cuts=True):
+    """Mean (true - decontaminated) SN Ia counts per z bin over the simulated realizations, SDSS and DES each run
+    separately from the same config."""
+    results = {survey: cc_decontamination_residuals(config_path, survey, prob_thresh, apply_cuts)
+               for survey in ["SDSS", "DES"]}
+
+    LaurenNicePlots()
+    plt.figure(figsize=(6, 4), dpi=200)
+    colors = {"SDSS": "navy", "DES": "C1"}
+    rows = []
+    for survey, (z_centers, mean_res, std_ntrue, n_datasets) in results.items():
+        plt.errorbar(z_centers, mean_res, yerr=std_ntrue / np.sqrt(n_datasets), fmt="o", label=survey,
+                     color=colors[survey])
+        rows.append(pd.DataFrame({"survey": survey, "z_center": z_centers, "mean_res": mean_res,
+                                  "std_ntrue": std_ntrue, "n_datasets": n_datasets}))
+    n_label = "/".join(str(r[3]) for r in results.values())
+    if len({r[3] for r in results.values()}) == 1:
+        n_label = str(next(iter(results.values()))[3])
+
+    plt.axhline(0, color="k", ls="--")
+    plt.xlabel("Redshift")
+    plt.ylabel("Mean Residuals in CC SNe Counts")
+    plt.title(f"Accuracy of CC Decontamination on {n_label} simulated Datasets")
+    plt.legend()
+    plt.tight_layout()
+
+    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    os.makedirs(generated_figures_dir, exist_ok=True)
+    outname = generated_figures_dir / "cc_decontamination_accuracy.png"
+    plt.savefig(outname)
+    plt.close()
+    pd.concat(rows, ignore_index=True).to_csv(OUTPUT_DIR / "cc_decontamination_accuracy.csv", index=False)
+    print(f"Saved {outname}")
+
+    # High-z summary from the notebook (DES only reaches z > 0.4).
+    z_centers, mean_res, std_ntrue, n_datasets = results["DES"]
+    hi_z = z_centers > 0.4
+    mean_hi_z = np.mean(mean_res[hi_z])
+    quad_err = np.sqrt(np.sum(std_ntrue[hi_z] ** 2)) / (np.sum(hi_z) * np.sqrt(n_datasets))
+    print("DES mean residual at z > 0.4:", mean_hi_z)
+    print("DES error on mean residual at z > 0.4:", quad_err)
+    return results
+
+
 def fig_4_and_6():
     outpath = run_a_cmd(SDSS_PLUS_DES_COVERAGE_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
     generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
@@ -674,6 +777,8 @@ def fig_4_and_6():
     df = df[df["survey"].str.contains("combined")]
     sauron_coverage_scatterplot(df,
     outpath=generated_figures_dir / "test_coverage_sys_scatter_SDSS_plus_DES.png")
+
+    cc_decontamination_plot(SDSS_PLUS_DES_COVERAGE_CONFIG)
 
 
 
@@ -870,19 +975,19 @@ def figure_XX(prob_thresh=0.5):
 
 def run_all_fig_scripts():
      # Figure 2 is a diagram
-    # fig_1_left_3_left_and_8()
-    # fig_1_right_3_right_and_9()
-    # fig_3_point_5()
-    # fig_4_and_6()
-    # fig_5()
+    #fig_1_left_3_left_and_8()
+    #fig_1_right_3_right_and_9()
+    #fig_3_point_5()
+    #fig_4_and_6()
+    fig_5()
     # fig_7()
     # fig_10()
     # fig_11()
     # fig_12()
     # fig_13()
     # fig_14()
-    fig_15()
-    #figure_XX()
+    # fig_15()
+    # figure_XX()
 
 
 

@@ -46,7 +46,7 @@ APLUSB_CONFIG = pathlib.Path(__file__).parent / "test_configs/test_config_DES_SD
 # )
 
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)
+logger.setLevel(logging.INFO)
 
 
 def _coverage_chi2(df, truth, param_names=("alpha", "beta")):

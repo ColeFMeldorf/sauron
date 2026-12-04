@@ -37,7 +37,7 @@ matplotlib_logger.setLevel(logging.WARNING)
 # Logging is configured by the CLI entrypoint (sauron.py). Avoid configuring global logging on import.
 
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)
+logger.setLevel(logging.INFO)
 
 
 def update_rcParams(key, val):
@@ -1738,9 +1738,10 @@ class sauron_runner:
                     smallest_y = np.min(extent_chi_2s)
                     biggest_y = np.max(extent_chi_3s)
 
-                    #ax2.set_xlim(smallest_x, biggest_x )
-                    #ax2.set_ylim(smallest_y, biggest_y)
-                    #y_limits = smallest_y, biggest_y
+                    # Pin the axes to the chi2 map extent (union of extents if multiple CSFRs) so the
+                    # background map fills the panel instead of being shrunk by literature points etc.
+                    ax2.set_xlim(smallest_x, biggest_x)
+                    ax2.set_ylim(smallest_y, biggest_y)
 
                     y_limits = ax2.get_ylim()
                     y_range = y_limits[1] - y_limits[0]
