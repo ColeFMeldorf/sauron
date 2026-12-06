@@ -736,8 +736,8 @@ def cc_decontamination_plot(config_path=SDSS_PLUS_DES_COVERAGE_CONFIG, prob_thre
     colors = {"SDSS": "navy", "DES": "C1"}
     rows = []
     for survey, (z_centers, mean_res, std_ntrue, n_datasets) in results.items():
-        plt.errorbar(z_centers, mean_res, yerr=std_ntrue / np.sqrt(n_datasets), fmt="o", label=survey,
-                     color=colors[survey])
+        plt.errorbar(z_centers, mean_res, yerr=std_ntrue / np.sqrt(n_datasets), fmt="o", ms=5, capsize=2,
+                     label=survey, color=colors[survey])
         rows.append(pd.DataFrame({"survey": survey, "z_center": z_centers, "mean_res": mean_res,
                                   "std_ntrue": std_ntrue, "n_datasets": n_datasets}))
     n_label = "/".join(str(r[3]) for r in results.values())
