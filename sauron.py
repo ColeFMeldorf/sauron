@@ -31,6 +31,8 @@ def main():
     parser.add_argument("--sys_cov", "--systematic_covariance", action=argparse.BooleanOptionalAction,
                         help="Calculate systematic covariance matrix terms.", default=True)
     parser.add_argument("-p", "--plot", action="store_true", help="Generate diagnostic plots.", default=False)
+    parser.add_argument("--summary-xzoom", type=float, default=1.0,
+                        help="Scale the width of the summary plot's right-panel x range (e.g. 0.8 = 80%% as wide).")
     parser.add_argument("--debug", action="store_true", help="Enable debug logging.", default=False)
     parser.add_argument("--skip-cuts", action="store_true", help="Skip applying cuts to the data.", default=False)
     parser.add_argument("--prob_thresh", type=float, default=0.5,
@@ -119,7 +121,7 @@ def main():
         surveys.extend(["combined"])
 
     if args.plot:
-        runner.summary_plot()
+        runner.summary_plot(x_zoom=args.summary_xzoom)
     runner.save_results()
 
 

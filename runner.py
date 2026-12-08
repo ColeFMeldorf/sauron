@@ -117,6 +117,10 @@ default_parameter_name_dictionary = {
     "power_law_dtd": ["$\\beta$", "$R_1$"],
     "prompt_fraction_dtd": ["$\\eta_{Ia}$", "$f_P$"]}
 
+# Units shown in the summary-plot axis labels, in the same order as default_parameter_name_dictionary.
+default_parameter_unit_dictionary = {
+    "AplusB_dtd": ["SNe yr$^{-1}$ M$_\\odot^{-1}$", "SNe M$_\\odot^{-1}$"]}
+
 default_bounds_dictionary = {
     "AplusB_dtd": ((0, 0), (np.inf, np.inf)),
 }
@@ -1456,8 +1460,11 @@ class sauron_runner:
                 chi2_map[i][j] = np.sum(chi2_result)
         return chi2_map
 
-    def summary_plot(self):
-        """ Generate a plot of the results, including predicted vs observed counts and chi2 contours."""
+    def summary_plot(self, x_zoom=1.0):
+        """ Generate a plot of the results, including predicted vs observed counts and chi2 contours.
+
+        x_zoom scales the width of the right-hand panel's x range about its center (e.g. 0.8 = 80% as wide).
+        """
         surveys = self.results.keys()
         num_plots = len(surveys) + 1
         sides = int(np.ceil(num_plots/2))
@@ -1502,8 +1509,8 @@ class sauron_runner:
                              zorder=2)
 
                 ax1.set_xlabel("Redshift")
-                ax1.set_yticks([2e-5, 3e-5, 4e-5, 5e-5, 6e-5, 7e-5])
-                ax1.set_yticklabels(["2", "3", "4", "5", "6", "7"])
+                # Let matplotlib pick the ticks; label them in units of 1e-5 to match the axis label.
+                ax1.yaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda y, _: f"{y * 1e5:g}"))
                 ax1.set_ylabel(r"Rate $[\times 10^{-5}$ SNe yr$^{-1}$ Mpc$^{-3}]$")
 
 
@@ -1552,10 +1559,11 @@ class sauron_runner:
                     #label += "\n $\\chi^2_{reduced}$ " + f"= {reduced_chi_2:.2f}"
 
                     color_index = ii + len(surveys) -1
+                    curve_color = "k" if len(things_to_plot) == 1 else "C"+str(color_index)
                     if "non_parametric" not in self.rate_function_name:
-                        ax1.plot(z_centers_fine, rate_fine, label=label, color = "C"+str(color_index))
+                        ax1.plot(z_centers_fine, rate_fine, label=label, color = curve_color)
                     else:
-                        ax1.plot(z_centers, rate_fine, label=label, color = "C"+str(color_index))
+                        ax1.plot(z_centers, rate_fine, label=label, color = curve_color)
 
                     if len(things_to_plot) == 1:
                         label = "1 sigma confidence region"
@@ -1615,22 +1623,72 @@ class sauron_runner:
                     else:
                         csfrs = [None]
 
+                    # Literature values drawn on this panel: (x, y, xerr, yerr, color, ms, label).
+                    # Defined here, before the chi2 map, so the panel limits can include them.
+                    lit_points = []
+                    lit_hlines = []  # (y, color, label)
+                    lit_vlines = []  # (x, color, label)
+                    if self.rate_function_name == "power_law":
+                        lit_points = [(1.82, 2e-5, .386, .32 * 1e-5, "red", 10, "Lasker (2020)"),
+                                      (1.7, 2.27e-5, 0.21, 0.19e-5, "cyan", 10, "Frohmaier (2019)"),
+                                      (2.04, 2.32e-5, 0.9, 0.15e-5, "green", 10, "Dilday (2010)")]
+                    if "AplusB" in self.rate_function_name:
+                        lit_points = [(9.3e-4, 2.8e-14, 3.1e-4, 1.2e-14, "magenta", 5, "D08)"),
+                                      (3.3e-4, 1.9e-14, 0.2e-4, 0.1e-14, "red", 5, "P12"),
+                                      (5.4e-4, 1.5e-14, 2e-4, 0.7e-14, "cyan", 5, "K08"),
+                                      (3.9e-4, 5.3e-14, 0.7e-4, 1.1e-14, "green", 5, "S06")]
+                    if "power_law_dtd" in self.rate_function_name:
+                        results_dict = {"G11": (-1.1, 0.1),
+                                        "P12": (-0.98, 0.05),
+                                        "M12": (-1.12, 0.08),
+                                        "W21": (-1.13, 0.05),}
+                        lit_hlines = [(beta, "C"+str(i + 3), label + " $\\sigma$ = " + str(unc))
+                                      for i, (label, (beta, unc)) in enumerate(results_dict.items())]
+                    if "prompt_fraction" in self.rate_function_name:
+                        lit_vlines = [(0.59, "white", "Simulated Value")]
+                        lit_hlines = [(1.38e-4, "white", None)]
+
+                    # Panel limits: just enclose every point with its full (stat ⊕ sys) error bar, plus
+                    # literature points/lines, with a small margin. The chi2 map is computed over this same
+                    # box so it fills the panel.
+                    x_lo, x_hi, y_lo, y_hi = [], [], [], []
+                    for d in df_list:
+                        x, xe = d[param_names[1]].iloc[0], d[f"{param_names[1]}_error"].iloc[0]
+                        y, ye = d[param_names[0]].iloc[0], d[f"{param_names[0]}_error"].iloc[0]
+                        x_lo.append(x - xe); x_hi.append(x + xe); y_lo.append(y - ye); y_hi.append(y + ye)
+                    for (x, y, xe, ye, *_rest) in lit_points:
+                        x_lo.append(x - xe); x_hi.append(x + xe); y_lo.append(y - ye); y_hi.append(y + ye)
+                    for (y, *_rest) in lit_hlines:
+                        y_lo.append(y); y_hi.append(y)
+                    for (x, *_rest) in lit_vlines:
+                        x_lo.append(x); x_hi.append(x)
+                    pad = 0.08
+
+
+
+                    x_span = max(x_hi) - min(x_lo)
+                    y_span = max(y_hi) - min(y_lo)
+                    # Extra headroom at the top for the legend.
+                    x_center = 0.5 * (min(x_lo) + max(x_hi))
+                    x_half_width = 0.5 * (1 + 2 * pad) * x_span * x_zoom
+                    panel_extent = [x_center - x_half_width, x_center + x_half_width,
+                                    min(y_lo) - pad * y_span, max(y_hi) + 0.35 * y_span]
+                    # Fixed upper y limit for the AplusB figure (A axis); the chi2 map is computed over it.
+                    fixed_y_top = 7.5e-14 if "AplusB" in self.rate_function_name else None
+                    if fixed_y_top is not None:
+                        panel_extent[3] = fixed_y_top
+
                     extent_chi_0s = []
                     extent_chi_1s = []
                     extent_chi_2s = []
                     extent_chi_3s = []
                     sys_bar_labelled_ax2 = False
+                    map_artists = []  # per CSFR: dict(csfr, im, cs), so the maps can be redrawn for more headroom
                     for i, c in enumerate(csfrs):
                         logging.debug(f"Processing CSFR: {c}")
                         df = df_list[i]
 
-                        stretch_x = 5 if c != "L08" else 10
-                        stretch_y = 5
-
-                        extent_chi = [df[param_names[1]][0] - stretch_x * df[f"{param_names[1]}_error"][0],
-                                     df[param_names[1]][0] + stretch_x * df[f"{param_names[1]}_error"][0],
-                                     df[param_names[0]][0] - stretch_y * df[f"{param_names[0]}_error"][0],
-                                     df[param_names[0]][0] + stretch_y * df[f"{param_names[0]}_error"][0]]
+                        extent_chi = list(panel_extent)
 
                         extent_chi_0s.append(extent_chi[0])
                         extent_chi_1s.append(extent_chi[1])
@@ -1643,6 +1701,7 @@ class sauron_runner:
 
                         # Reload param names with Latex included this time.
 
+                        im = None
                         if not self.multiple_csfrs:
                             # Can't do this with multiple rates from multiple CSFRs being plotted, as which would get to
                             # be the color map? Instead, just plot contours.
@@ -1650,6 +1709,7 @@ class sauron_runner:
                             plt.colorbar(im, ax=ax2, label="Δχ²")
                         # Δχ² contour levels for 2 parameters (≈1σ, 2σ, 3σ confidence regions; see Numerical Recipes / χ² tables)
                         cs = ax2.contour(sigma_map, levels=[2.30, 6.18, 11.83], extent=extent_chi, colors="k", linewidths=1)
+                        map_artists.append({"csfr": c, "im": im, "cs": cs})
                         contour_level = cs.allsegs[0]
                         segment = contour_level[0]  # This is a NumPy array of shape (N, 2)
 
@@ -1693,28 +1753,13 @@ class sauron_runner:
                             ax2.errorbar(df[param_names[1]], df[param_names[0]],
                                          xerr=df[f"{param_names[1]}_error"], yerr=df[f"{param_names[0]}_error"],
                                          fmt="o", ms=5, label=chi_plot_label)
-                    if self.rate_function_name == "power_law":
-                        ax2.errorbar(1.82, 2e-5, yerr=.32 * 1e-5, xerr=.386, color = "red", fmt="o", ms=10, label="Lasker (2020)")
-                        ax2.errorbar(1.7, 2.27e-5, yerr=0.19e-5, xerr=0.21, color="cyan", fmt="o", ms=10, label="Frohmaier (2019)")
-                        ax2.errorbar(2.04, 2.32e-5, xerr=0.9, yerr=0.15e-5, color = "green", fmt="o", ms=10, label="Dilday (2010)")
-                    if "AplusB" in self.rate_function_name:
-                        ax2.errorbar(9.3e-4, 2.8e-14, xerr=3.1e-4,
-                                    yerr=1.2e-14, color="magenta", fmt="o", ms=5, label="D08)")
-                        ax2.errorbar(3.3e-4, 1.9e-14, xerr=0.2e-4, yerr=0.1e-14, color = "red", fmt="o", ms=5, label = "P12")
-                        ax2.errorbar(5.4e-4, 1.5e-14, xerr=2e-4, yerr=0.7e-14, color = "cyan", fmt="o", ms=5, label = "K08")
-                        ax2.errorbar(3.9e-4, 5.3e-14, xerr=0.7e-4, yerr=1.1e-14, color = "green", fmt="o", ms=5, label = "S06")
-                    if "power_law_dtd" in self.rate_function_name:
-                        results_dict = {"G11": (-1.1, 0.1),
-                                        "P12": (-0.98, 0.05),
-                                        "M12": (-1.12, 0.08),
-                                        "W21": (-1.13, 0.05),}
-                        for i, (label, (beta, unc)) in enumerate(results_dict.items()):
-                            ax2.axhline(beta, color="C"+str(i + 3), label = label + " $\sigma$ = " + str(unc))
-                            xlim = ax2.get_xlim()
-                            #ax2.fill_between([xlim[0], xlim[1]], beta - unc, beta + unc, color="C"+str(i), alpha=0.2)
-                    if "prompt_fraction" in self.rate_function_name:
-                        plt.axvline(0.59, color = "white", linestyle = "--", label = "Simulated Value")
-                        plt.axhline(1.38e-4, color = "white", linestyle = "--")
+                    for (x, y, xe, ye, color, ms, lit_label) in lit_points:
+                        ax2.errorbar(x, y, xerr=xe, yerr=ye, color=color, fmt="o", ms=ms, label=lit_label)
+                    linestyle = "--" if "prompt_fraction" in self.rate_function_name else "-"
+                    for (y, color, lit_label) in lit_hlines:
+                        ax2.axhline(y, color=color, linestyle=linestyle, label=lit_label)
+                    for (x, color, lit_label) in lit_vlines:
+                        ax2.axvline(x, color=color, linestyle=linestyle, label=lit_label)
 
 
 
@@ -1725,6 +1770,9 @@ class sauron_runner:
 
                     ax2.set_xlabel(label_names[1])
                     ax2.set_ylabel(label_names[0])
+                    unit_names = default_parameter_unit_dictionary.get(self.rate_function_name, ["", ""])
+                    y_unit = f" {unit_names[0]}" if unit_names[0] else ""
+                    x_unit = f" {unit_names[1]}" if unit_names[1] else ""
 
 
                     # Adaptively define the ticks
@@ -1743,14 +1791,56 @@ class sauron_runner:
                     ax2.set_xlim(smallest_x, biggest_x)
                     ax2.set_ylim(smallest_y, biggest_y)
 
+                    # Shrink the legend until it lies entirely inside the panel.
+                    renderer = fig.canvas.get_renderer()
+                    for legend_fontsize in [8, 7, 6, 5.5, 5, 4.5, 4]:
+                        leg = ax2.legend(loc="upper right", fontsize=legend_fontsize, ncol=2, markerscale=0.6,
+                                         framealpha=0.7, borderaxespad=0.3, columnspacing=1.0, handletextpad=0.4)
+                        leg_box = leg.get_window_extent(renderer)
+                        ax_box = ax2.get_window_extent(renderer)
+                        if leg_box.x0 >= ax_box.x0 and leg_box.y0 >= ax_box.y0:
+                            break
+
+                    # Raise the top of the panel until all data and literature lines/points sit below the
+                    # legend. The legend's height in axes fraction is independent of the y limits, so one
+                    # adjustment suffices. The chi2 map is recomputed over the taller extent so it still fills
+                    # the panel.
+                    leg_bottom = leg.get_window_extent(renderer).transformed(ax2.transAxes.inverted()).y0
+                    margin = 0.03
+                    content_top = max(y_hi)
+                    y0, y1 = ax2.get_ylim()
+                    needs_room = leg_bottom - margin > 0 and (content_top - y0) / (y1 - y0) > leg_bottom - margin
+                    if fixed_y_top is None and needs_room:
+                        new_top = y0 + (content_top - y0) / (leg_bottom - margin)
+                        x0, x1 = ax2.get_xlim()
+                        new_extent = [x0, x1, y0, new_top]
+                        for art in map_artists:
+                            new_map = self.generate_chi2_map(s, extent=list(new_extent), index=1, csfr=art["csfr"])
+                            new_map -= np.min(new_map)
+                            if art["im"] is not None:
+                                art["im"].set_data(new_map)
+                                art["im"].set_extent(new_extent)
+                                art["im"].set_clim(np.min(new_map), np.max(new_map))
+                            try:
+                                art["cs"].remove()
+                            except (AttributeError, NotImplementedError, ValueError):
+                                for coll in art["cs"].collections:
+                                    coll.remove()
+                            art["cs"] = ax2.contour(new_map, levels=[2.30, 6.18, 11.83], extent=new_extent,
+                                                    colors="k", linewidths=1)
+                        ax2.set_xlim(x0, x1)
+                        ax2.set_ylim(y0, new_top)
+
                     y_limits = ax2.get_ylim()
-                    y_range = y_limits[1] - y_limits[0]
-                    y_tick_spacing = y_range / 5  # Aim for around 5 ticks
-                    y_ticks = np.arange(np.ceil(y_limits[0] / y_tick_spacing) * y_tick_spacing, np.floor(y_limits[1] / y_tick_spacing) * y_tick_spacing + y_tick_spacing, y_tick_spacing)
-                    ax2.set_yticks(y_ticks)
+
+                    # if self.rate_function_name == "power_law_dtd":
+                    #     ax2.set_ylim(-1.4, -0.8) # Manual override for visualization of the DTD slope, since the literature values are all in a narrow range.
+
+                    ax2.yaxis.set_major_locator(mpl.ticker.MaxNLocator(nbins=5))  # around 5 round-valued ticks
+                    y_ticks = [t for t in ax2.get_yticks() if y_limits[0] <= t <= y_limits[1]]
 
 
-                    log_norm = np.floor(np.log10(np.abs(max(y_ticks))))
+                    log_norm = np.floor(np.log10(np.abs(max(y_ticks, key=abs))))
                     norm = 10**log_norm
                     log_norm = int(log_norm)
                     # get current y label
@@ -1758,16 +1848,36 @@ class sauron_runner:
                     if log_norm < -1 or log_norm > 1:
                         current_ylabel = ax2.get_ylabel()
                         # update the y label to include the normalization factor
-                        ax2.set_ylabel(f"{current_ylabel} ["+r"$\times"+"10^"+"{"+str(log_norm)+"}$]")
+                        ax2.set_ylabel(f"{current_ylabel} ["+r"$\times"+"10^"+"{"+str(log_norm)+"}$"+y_unit+"]")
                     else:
                         norm = 1
+                        if y_unit:
+                            ax2.set_ylabel(f"{ax2.get_ylabel()} [{y_unit.strip()}]")
 
                     # Check the labels. If any are non-unique, dial up the precision until they are unique
                     precision = 1
                     while len(set([f"{y_tick/norm:.{precision}f}" for y_tick in y_ticks])) < len(y_ticks):
                         precision += 1
 
-                   # ax2.set_yticklabels([f"{y_tick/norm:.{precision}f}" for y_tick in y_ticks])
+                    # Label ticks in units of the normalization already shown in the axis label, so
+                    # matplotlib does not add its own "1e-5" offset text on top of the axis.
+                    ax2.yaxis.set_major_formatter(mpl.ticker.FuncFormatter(
+                        lambda y, _, norm=norm, precision=precision: f"{y/norm:.{precision}f}"))
+
+                    if "AplusB" in self.rate_function_name:
+                        # B (x axis) is ~1e-4: show the power of ten in the axis label, as for the y axis.
+                        x_limits = ax2.get_xlim()
+                        ax2.xaxis.set_major_locator(mpl.ticker.MaxNLocator(nbins=5))
+                        x_ticks = [t for t in ax2.get_xticks() if x_limits[0] <= t <= x_limits[1]]
+                        x_log_norm = int(np.floor(np.log10(np.abs(max(x_ticks, key=abs)))))
+                        x_norm = 10.0**x_log_norm
+                        ax2.set_xlabel(f"{ax2.get_xlabel()} [" + r"$\times" + "10^{" + str(x_log_norm) + "}$"
+                                       + x_unit + "]")
+                        x_precision = 1
+                        while len(set(f"{t/x_norm:.{x_precision}f}" for t in x_ticks)) < len(x_ticks):
+                            x_precision += 1
+                        ax2.xaxis.set_major_formatter(mpl.ticker.FuncFormatter(
+                            lambda x, _, n=x_norm, p=x_precision: f"{x/n:.{p}f}"))
 
                     # # Do the same for x ticks
                     # #x_limits = smallest_x, biggest_x
@@ -1798,8 +1908,6 @@ class sauron_runner:
                     # while len(set([f"{x_tick/norm:.{precision}f}" for x_tick in x_ticks])) < len(x_ticks):
                     #     precision += 1
                     # ax2.set_xticklabels([f"{x_tick/norm:.{precision}f}" for x_tick in x_ticks])
-
-                    ax2.legend(loc = "upper right", fontsize=8, ncol = 2)
 
         fig.savefig("summary_plot.png")
 
