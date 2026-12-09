@@ -81,6 +81,16 @@ class SN_dataset:
         self.scone_col = None
         self._true_z_col = None
 
+        # Spectroscopic typing info, used only for bookkeeping (e.g. the cut-flow table). Set via
+        # SPEC_IA_VALS (and optionally SPEC_TYPE_COL, default "TYPE") in a DATA block of the config.
+        self.spec_type_col = None
+        self.spec_ia_vals = None
+        if dataset_dict is not None and "DATA" in data_name and dataset_dict.get("SPEC_IA_VALS") is not None:
+            spec_vals = dataset_dict["SPEC_IA_VALS"]
+            spec_vals = [spec_vals] if not isinstance(spec_vals, (list, tuple)) else spec_vals
+            self.spec_ia_vals = [int(v) for v in spec_vals]
+            self.spec_type_col = dataset_dict.get("SPEC_TYPE_COL", "TYPE")
+
         dataframe = pd.DataFrame()
         for path in paths:
             if path is None:
@@ -111,6 +121,13 @@ class SN_dataset:
                     cols.append(sntypecol)  # We only need this if it is specified for splitting. This is still so hacky.
             if sntypecol is not None and "DATA" in data_name:
                 cols.append(sntypecol)  # This is for fake Data only. This is really hacky now, come back and fix this.
+            if self.spec_type_col is not None and self.spec_type_col not in cols:
+                if self.spec_type_col in self._file_cols:
+                    cols.append(self.spec_type_col)  # Only for counting spec-confirmed Ias in the cut-flow table.
+                else:
+                    logging.warning(f"SPEC_TYPE_COL '{self.spec_type_col}' not found in {path} for {data_name}; "
+                                    "spec-confirmed Ia counts will not be reported.")
+                    self.spec_type_col = None
             logging.debug(f"Columns to load for {data_name}: {cols}")
 
             df = self.open_dataset(path, usecols=cols)
@@ -319,6 +336,7 @@ class SN_dataset:
             all_cols = test_dataframe.columns
         else:
             all_cols = []
+        self._file_cols = list(all_cols)
 
         # Find the appropriate recovered redshift column.
         if zcol is not None:

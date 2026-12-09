@@ -294,7 +294,8 @@ def calculate_null_counts(z_bins, z_centers, N_gen=None, true_rate_function=None
         else:
             # open the file
             logging.debug(f"Reading rate parameters from file: {rate_params}")
-            df = pd.read_csv(rate_params, delim_whitespace=True, comment="#", header = None, names=["z", "rate"])
+            df = pd.read_csv(rate_params, comment="#", header=None, names=["z", "rate"],
+                             sep=r"[\s,]+", engine="python")  # whitespace- or comma-delimited
             fJ = np.interp(z_centers, df["z"], df["rate"])
         total_counts = N_gen / fJ
 

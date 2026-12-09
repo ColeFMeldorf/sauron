@@ -29,6 +29,7 @@ global_rtol = 5e-3
 warning_rtol = 1e-6
 # but I do want a warning if it changed even a little bit.
 
+
 # NOTE: in the power-law DTD fits (test_regression_power_law_DTD, test_regression_CSFR_list), the SDSS-alone fit with
 # the B13_uncorrected CSFR (survey == "SDSS", csfr == "B13_uncorrected"; NOT the DES or combined SDSS+DES rows) is
 # unstable: it is poorly constrained (beta_error and R_1_error come out NaN) and lands on one of two solutions from run
@@ -487,8 +488,6 @@ def test_coverage_no_sys():
         x = np.linspace(0, 12, 100)
         # Dof = 6, 8 bins - 2 fitted parameters
         plt.plot(x, scipy_chi2.pdf(x, 2), color="red", linestyle="dashed", label="Expected")
-        plt.axvline(sigma_1, color="r", linestyle="dashed", linewidth=1)
-        plt.axvline(sigma_2, color="g", linestyle="dashed", linewidth=1)
         plt.xlabel("Chi-squared statistic")
         plt.savefig(pathlib.Path(__file__).parent / "test_plots/test_coverage_nosys_hist.png")
         plt.clf()
@@ -570,8 +569,8 @@ def test_coverage_with_sys():
         x = np.linspace(0, 12, 100)
         # Dof = 6, 8 bins - 2 fitted parameters
         plt.plot(x, scipy_chi2.pdf(x, 2), color="red", linestyle="dashed", label="Expected")
-        plt.axvline(sigma_1, color="r", linestyle="dashed", linewidth=1)
-        plt.axvline(sigma_2, color="g", linestyle="dashed", linewidth=1)
+        #plt.axvline(sigma_1, color="r", linestyle="dashed", linewidth=1)
+        #plt.axvline(sigma_2, color="g", linestyle="dashed", linewidth=1)
         plt.xlabel("Chi-squared statistic")
         plt.savefig(pathlib.Path(__file__).parent / "test_plots/test_coverage_sys_hist.png")
 
@@ -1013,8 +1012,8 @@ def test_coverage_SDSS_plus_DES():
         x = np.linspace(0, 12, 100)
         # Dof = 6, 8 bins - 2 fitted parameters
         plt.plot(x, scipy_chi2.pdf(x, 2), color='red', linestyle='dashed', label='Expected')
-        plt.axvline(sigma_1, color='r', linestyle='dashed', linewidth=1)
-        plt.axvline(sigma_2, color='g', linestyle='dashed', linewidth=1)
+        #plt.axvline(sigma_1, color='r', linestyle='dashed', linewidth=1)
+        #plt.axvline(sigma_2, color='g', linestyle='dashed', linewidth=1)
         plt.xlabel("Chi-squared statistic")
         plt.savefig(pathlib.Path(__file__).parent / "test_plots/test_coverage_sys_hist_SDSS_plus_DES.png")
 
@@ -1255,14 +1254,15 @@ save = True, outpath = pathlib.Path(__file__).parent / "test_plots/coverage_scat
     print("3 sigma points:", np.sum(integer_sigma == 3))
 
     labels = [r"< 1 $\sigma$", r"1-2 $\sigma$", r"> 2 $\sigma$"]
+    sigma_colors = ["navy", "maroon", "green"]
     for sig in [1, 2, 3]:
         print(np.size(results[f"{a}"][integer_sigma == sig]))
         plt.errorbar(results[f"{a}"][integer_sigma == sig], results[f"{b}"][integer_sigma == sig],
         xerr = results[f"{a}_error"][integer_sigma == sig], yerr = results[f"{b}_error"][integer_sigma == sig],
-        fmt = "o", label = labels[sig-1], zorder = 0, ms = 3, alpha = 1.0)
+        fmt = "o", color = sigma_colors[sig-1], label = labels[sig-1], zorder = 0, ms = 3, alpha = 0.5)
 
     #chivals = pos.T @ np.linalg.inv(average_covariance_matrix) @ pos
-    plt.contour(X, Y, chivals, levels=[2.30, 6.18], colors=['blue', 'red'], linestyles=['--', '--'], label = "1 and 2 sigma Contours")
+    plt.contour(X, Y, chivals, levels=[2.30, 6.18], colors=['navy', 'maroon'], linestyles=['--', '--'], label = "1 and 2 sigma Contours")
 
     #from scipy.stats import multivariate_normal
 
@@ -1312,12 +1312,12 @@ save = True, outpath = pathlib.Path(__file__).parent / "test_plots/coverage_scat
     sub_two_sigma = np.where(product_2 < sigma_2)
 
 
-    plt.hist(product_2, bins=10, density=True, alpha=0.7, color='blue', label='Observed')
+    plt.hist(product_2, bins=10, density=True, alpha=0.7, color='navy', label='Observed')
     x = np.linspace(0, 14, 100)
     # Dof = 6, 8 bins - 2 fitted parameters
-    plt.plot(x, scipy_chi2.pdf(x, 2), color='red', linestyle='dashed', label='Expected')
-    plt.axvline(sigma_1, color='r', linestyle='dashed', linewidth=1)
-    plt.axvline(sigma_2, color='g', linestyle='dashed', linewidth=1)
+    plt.plot(x, scipy_chi2.pdf(x, 2), color='maroon', linestyle='dashed', label='Expected')
+    #plt.axvline(sigma_1, color='maroon', linestyle='dashed', linewidth=1)
+    #plt.axvline(sigma_2, color='g', linestyle='dashed', linewidth=1)
     plt.legend()
     plt.xlabel("$\\chi^2$ statistic")
     plt.ylabel("Density")

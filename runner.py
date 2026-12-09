@@ -8,9 +8,6 @@ import os
 import re
 import pandas as pd
 import numpy as np
-from matplotlib import pyplot as plt
-from matplotlib import rcParams
-import matplotlib as mpl
 
 from scipy.optimize import minimize
 from scipy.sparse import block_diag
@@ -24,61 +21,16 @@ from config_loader import load_config
 from funcs import (power_law, turnover_power_law, calculate_covariance_matrix_term, rescale_CC_for_cov,
                    calculate_null_counts, chi2, turnover_power_law_forced_cty,
                    non_parametric_histogram)
+import plotting
 from SN_dataset import SN_dataset
 
 from dtd_functions import (dtd_rate, power_law_DTD, binned_DTD, csfr_func_name_dictionary, precompute_AplusB, prompt_fraction_DTD,
                           calculate_DTD_x0_vals)
 
-# Get the matplotlib logger
-matplotlib_logger = logging.getLogger("matplotlib")
-
-# Set the desired logging level (e.g., INFO, WARNING, ERROR, CRITICAL)
-matplotlib_logger.setLevel(logging.WARNING)
 # Logging is configured by the CLI entrypoint (sauron.py). Avoid configuring global logging on import.
 
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)
-
-
-def update_rcParams(key, val):
-    if key in rcParams:
-        rcParams[key] = val
-
-
-def LaurenNicePlots():
-    update_rcParams("font.size", 10)
-    update_rcParams("font.family", "serif")
-    update_rcParams("xtick.major.size", 8)
-    update_rcParams("xtick.labelsize", "large")
-    update_rcParams("xtick.direction", "in")
-    update_rcParams("xtick.minor.visible", True)
-    update_rcParams("xtick.top", True)
-    update_rcParams("ytick.major.size", 8)
-    update_rcParams("ytick.labelsize", "large")
-    update_rcParams("ytick.direction", "in")
-    update_rcParams("ytick.minor.visible", True)
-    update_rcParams("ytick.right", True)
-    update_rcParams("xtick.minor.size", 4)
-    update_rcParams("ytick.minor.size", 4)
-    update_rcParams("xtick.major.pad", 10)
-    update_rcParams("ytick.major.pad", 10)
-    update_rcParams("legend.numpoints", 1)
-    update_rcParams("mathtext.fontset", "cm")
-    update_rcParams("mathtext.rm", "serif")
-    update_rcParams("axes.labelsize", "x-large")
-    update_rcParams("lines.marker", "None")
-    update_rcParams("lines.markersize", 1)
-    update_rcParams("lines.markeredgewidth", 1.0)
-    update_rcParams("lines.markeredgecolor", "auto")
-
-    cycle_colors = ["navy", "maroon", "darkorange", "darkorchid",  "6FADFA", "7D7D7D", "black"]
-    # "darkmagenta",
-    #cycle_colors = ['9F6CE6','FF984A','538050','6FADFA','7D7D7D','black']
-    cycle_markers = ["o", "^", "*", "s", "X", "d", "1", "2", "3"]
-    # cycle_colors = ['darkorchid','darkorange','darkturquoise']
-    # cycle_markers = ['o','^','*']
-    # + mpl.cycler(marker=cycle_markers)
-    update_rcParams("axes.prop_cycle", mpl.cycler(color=cycle_colors) )
+logger.setLevel(logging.INFO)
 
 
 cosmo = LambdaCDM(H0=70, Om0=0.315, Ode0=0.685)
@@ -936,20 +888,7 @@ class sauron_runner:
         self.fit_args_dict["eff_ij"][survey] = eff_ij
 
         if getattr(self.args, "plot", False):
-            LaurenNicePlots()
-            plt.clf()
-            plt.figure(figsize=(7, 6), dpi = 200)
-            plt.imshow(eff_ij[1:-1, :].T, origin="lower", aspect="auto",
-                       extent=[z_bins[0], z_bins[-1], z_bins[0], z_bins[-1]],
-                       vmin=0, vmax=np.max(eff_ij)
-                       )
-            plt.colorbar(label=r"Efficiency (n$_{\mathrm{obs}}$ / n$_{\mathrm{sim}}$)")
-            plt.title(f"Efficiency Matrix for {survey}")
-            plt.ylabel("Recovered Redshift")
-            plt.xlabel("True Redshift")
-            path = f"plots/efficiency_matrix_{survey}.png"
-            logging.debug(f"Saving efficiency matrix plot to {path}")
-            plt.savefig(path)
+            plotting.plot_efficiency_matrix(eff_ij, z_bins, survey)
 
         return eff_ij
 
@@ -1034,18 +973,18 @@ class sauron_runner:
         binned_rate = n_data / (np.sum(null_counts * eff_ij * f_norms, axis=0))
 
 
-        fJ_0 = self.rate_function(z_centers, self.x0)
-        Ei = np.sum(null_counts * eff_ij * f_norm * fJ_0, axis=0)
-        var_Ei = np.abs(Ei)
-        var_Si = np.sum(null_counts * eff_ij * f_norm**2 * fJ_0**2, axis=0)
+        # fJ_0 = self.rate_function(z_centers, self.x0)
+        # Ei = np.sum(null_counts * eff_ij * f_norm * fJ_0, axis=0)
+        # var_Ei = np.abs(Ei)
+        # var_Si = np.sum(null_counts * eff_ij * f_norm**2 * fJ_0**2, axis=0)
 
-        cov_stat = np.diag(var_Ei + var_Si)
+        # cov_stat = np.diag(var_Ei + var_Si)
 
-        cov = cov_stat + cov_sys
+        # cov = cov_stat + cov_sys
 
-        cov_mat_in_rate = cov / (np.sum(null_counts * eff_ij * f_norms, axis=0)[:, None] *
-             np.sum(null_counts * eff_ij * f_norms, axis=0)[None, :])
-        np.save(f"plots/cov_mat_in_rate_{survey}.npy", cov_mat_in_rate)
+        # cov_mat_in_rate = cov / (np.sum(null_counts * eff_ij * f_norms, axis=0)[:, None] *
+        #      np.sum(null_counts * eff_ij * f_norms, axis=0)[None, :])
+        # np.save(f"plots/cov_mat_in_rate_{survey}.npy", cov_mat_in_rate)
 
         np.save(f"plots/binned_rate_{survey}.npy", binned_rate)
         if "non_parametric" in self.rate_function_name:
@@ -1259,30 +1198,15 @@ class sauron_runner:
 #        self.final_counts[survey]["binned_rate_84"] = Ei_84  # Come back and fix this! !!!!! XXX !!! XXX
 #        self.final_counts[survey]["binned_rate_16"] = Ei_16 # This should work
 
-        binned_rate_84 = Ei_84 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
-        binned_rate_16 = Ei_16 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        #binned_rate_84 = Ei_84 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        #binned_rate_16 = Ei_16 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        binned_rate_84 = (n_data + np.sqrt(n_data)) / \
+         (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        binned_rate_16 = (n_data - np.sqrt(n_data)) / \
+        (np.sum(null_counts * eff_ij * f_norms, axis=0))
         np.save(f"plots/binned_rate_84_{survey}.npy", binned_rate_84)
         np.save(f"plots/binned_rate_16_{survey}.npy", binned_rate_16)
         Ei_50 = np.percentile(Ei_draws, 50, axis=1)
-
-        # plt.figure(figsize=(8, 6))
-        # plt.plot(z_centers, n_data, 'o', label='Data', ms=5)
-        # plt.plot(z_centers, Ei, label='Best Fit', ms=5)
-        # plt.plot(z_centers, Ei_16, label='16th Percentile', linestyle='--', color='orange')
-        # plt.plot(z_centers, Ei_84, label='84th Percentile', linestyle='--', color='orange')
-        # plt.plot(z_centers, Ei_50, label='Median', linestyle='-.', color='green')
-        # for i in range(n_draws):
-        #     plt.plot(z_centers, Ei_draws[:, i], color='gray', alpha=0.03)
-
-        # #plt.plot(z_centers, Ei_high, label='High Parameters Fit', color='red')
-        # #plt.plot(z_centers, Ei_low, label='Low Parameters Fit', color='blue')
-
-        # plt.xlabel("Redshift")
-        # plt.ylabel("Counts")
-        # plt.title(f"Fit and Parameter Draws for {survey}")
-        # plt.legend()
-        # plt.savefig(f"fit_and_draws_{survey}.png")
-
 
         self.final_counts[survey]["predicted_counts"] = Ei
         self.final_counts[survey]["x0_counts"] = x0_counts
@@ -1390,27 +1314,7 @@ class sauron_runner:
                 n_data /= bias_correction
                 logger.debug(f"Total n_data after bias correction using scone cut: {n_data}")
                 if debug:
-                    plt.clf()
-                    data_norm = np.sum(datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins))
-                    plt.plot(datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, PROB_THRESH)/data_norm, label="DATA ALL counts using JUST scone cut")
-                    plt.plot(n_data/data_norm, label="DATA ALL counts after scone cut decontamination")
-                    n_all = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins)
-
-                    #n_data_ia = datasets[f"{survey}_DATA_IA"].z_counts(z_bins)
-                    #plt.plot(n_data_ia/data_norm, label="DATA IA counts cheating")
-
-                    plt.plot(n_all/data_norm, label="DATA counts before CC contamination")
-                    plt.axhline(0, color="k", linestyle="--", lw=1)
-                    n_sim = datasets[f"{survey}_SIM_ALL"].z_counts(z_bins)
-                    n_sim_scone_cut = datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=PROB_THRESH)
-                    sim_norm = np.sum(n_sim)
-                    plt.plot(n_sim/sim_norm, label="SIM ALL counts before scone cut")
-                    plt.plot(n_sim_scone_cut/sim_norm, label="SIM ALL counts after scone cut")
-                    logging.debug(f"Calculated n_data after scone cut decontamination: {n_data}")
-                    plt.legend()
-                    path = f"debug_plots/scone_decontamination_{survey}_dataset{index}.png"
-                    logging.debug(f"Saving scone decontamination plot to {path} ")
-                    plt.savefig(path)
+                    plotting.plot_scone_decontamination(datasets, survey, index, z_bins, PROB_THRESH, n_data)
 
         else:
             if cheat:
@@ -1489,346 +1393,12 @@ class sauron_runner:
                 chi2_map[i][j] = np.sum(chi2_result)
         return chi2_map
 
-    def summary_plot(self):
-        """ Generate a plot of the results, including predicted vs observed counts and chi2 contours."""
-        surveys = self.results.keys()
-        num_plots = len(surveys) + 1
-        sides = int(np.ceil(num_plots/2))
-        LaurenNicePlots()
-
-        fig = plt.figure(figsize=(9, 4), dpi=200)
-        import matplotlib.gridspec as gridspec
-        gs = gridspec.GridSpec(1, 2, width_ratios=[1, 1])
-
-        ax1 = plt.subplot(gs[0])
-        ax2 = plt.subplot(gs[1])
-
-
-        plt.tight_layout()
-        fig.tight_layout(pad=3.0)
-
-
-        surveys = list(surveys)
-        sys_bar_labelled = False
-        for i, survey in enumerate(surveys):
-            s = survey
-            if survey != "combined":
-                z_centers = np.array(self.fit_args_dict["z_centers"][survey])
-
-                yerr = np.array([self.final_counts[survey]["binned_rate_84"] - self.final_counts[survey]["binned_rate"],
-                    self.final_counts[survey]["binned_rate"] - self.final_counts[survey]["binned_rate_16"]])
-                index = -1
-                xerr = self.fit_args_dict["z_centers_err"][survey][index] # this needs to be fixed for multiple sim datasets
-
-                # Systematic error: grey bar for the total (stat ⊕ sys) behind the colored stat-only bar.
-                binned_rate = self.final_counts[survey]["binned_rate"]
-                sys_err = self.final_counts[survey].get("binned_rate_sys_err")
-                has_sys = sys_err is not None and np.any(np.asarray(sys_err) > 0)
-                if has_sys:
-                    total_err = np.sqrt(yerr**2 + np.asarray(sys_err)[None, :]**2)
-                    ax1.errorbar(z_centers, binned_rate, yerr=total_err, fmt="none", ecolor="grey", elinewidth=3,
-                                 alpha=0.6, capsize=0, zorder=1,
-                                 label=None if sys_bar_labelled else "Stat ⊕ sys")
-                    sys_bar_labelled = True
-                stat_label = f" {survey} Binned Rate (stat)" if has_sys else f" {survey} Binned Rate "
-                ax1.errorbar(z_centers, binned_rate, xerr=xerr, yerr=yerr, fmt="o", label=stat_label, ms=5,
-                             zorder=2)
-
-                ax1.set_xlabel("Redshift")
-                ax1.set_yticks([2e-5, 3e-5, 4e-5, 5e-5, 6e-5, 7e-5])
-                ax1.set_yticklabels(["2", "3", "4", "5", "6", "7"])
-                ax1.set_ylabel(r"Rate $[\times 10^{-5}$ SNe yr$^{-1}$ Mpc$^{-3}]$")
-
-
-
-
-            if isinstance(self.results[s], list):
-                df = self.results[s][0]
-            else:
-                df = self.results[s]
-
-
-            if "combined" in surveys:
-                extraplot_survey = "combined"
-            else:
-                extraplot_survey = surveys[-1]
-
-            if survey == extraplot_survey:
-                smallest_x = np.inf
-                biggest_x = -np.inf
-                smallest_y = np.inf
-                biggest_y = -np.inf
-                things_to_plot = self.rates_to_plot[survey]
-                for ii, item in enumerate(things_to_plot):
-                    rate_fine = item["predicted_rate"]
-                    z_centers_fine = item["z_centers_fine"]
-                    z_centers = item["z_centers"]
-                    predicted_rate_16 = item["predicted_rate_16"]
-                    predicted_rate_84 = item["predicted_rate_84"]
-
-
-                    if item["csfr_name"] is not None:
-                        csfr_label = item["csfr_name"]
-                        csfr_label = csfr_label.replace("$", "").replace("\\", "").replace("_", " ")
-                        # Loop through and capitalize first letter of each word
-                        for i, letter in enumerate(csfr_label):
-                            if letter.isalpha() and (i == 0 or csfr_label[i-1] == " "):
-                                csfr_label = csfr_label[:i] + csfr_label[i].upper() + csfr_label[i+1:]
-
-                        label = f"Best Fit Rate ({csfr_label} CSFR)"
-                    else:
-                        label = "Best Fit Rate "
-
-                    chi_2 = item["chi"]
-                    reduced_chi_2 = chi_2 / (len(z_centers) - len(self.final_counts[survey]["result"]))
-
-                    #label += "\n $\\chi^2_{reduced}$ " + f"= {reduced_chi_2:.2f}"
-
-                    color_index = ii + len(surveys) -1
-                    if "non_parametric" not in self.rate_function_name:
-                        ax1.plot(z_centers_fine, rate_fine, label=label, color = "C"+str(color_index))
-                    else:
-                        ax1.plot(z_centers, rate_fine, label=label, color = "C"+str(color_index))
-                    ax1.fill_between(z_centers, predicted_rate_16, predicted_rate_84, color="C"+str(color_index), alpha=0.5)
-                    # , label="1 sigma confidence region"
-
-
-
-
-                    #f_x = [0.05504582463125854, 0.0703363706701545, 0.10193679720668135, 0.15494386472749114, 0.2008154146511998, 0.262996845072539, 0.25178381325454047, 0.3058103034270645, 0.35473994491995636, 0.45157989344700566, 0.548419841974055, 0.6523953080982056, 0.7502545910839893, 0.8521913882906709, 0.9531090274245768]
-                    #f_y = [0.000027570946957244527, 0.000024788513671054033, 0.000025562153065155003, 0.000030521056092238684, 0.00003435059259758193, 0.00002883758002898668, 0.00003601373074021692, 0.00004269628409450243, 0.00003775739234030398, 0.00003749055951201835, 0.00005061882337679413, 0.000051829737326348544, 0.00006262020770162846, 0.00006144704100200326, 0.00008121774138035307]
-                    #f_y = np.array(f_y)
-
-                   # x = [0.05935261062199595, 0.1708633544113032, 0.30395690813771875, 0.4118706466097882, 0.5971223335035152, 0.7949640058277835, 1.0269784735197014, 1.7356115508125238]
-                    #y = [0.00002534543015880397, 0.000029563247583904124, 0.000037965330504586786, 0.00003470483939484611, 0.000046914721332389875, 0.000060055326655245245, 0.00007638503126417242, 0.0000624115001994188]
-                    #ax1.plot(f_x, f_y, label="Frohmaier Data", color="C"+str(color_index))
-                    #ax1.plot(x, y, label = "Strolger Data", color="C"+str(color_index))
-                    if ii == 0:
-                        props = dict(boxstyle="round", facecolor="white", alpha=0.8)
-
-                    if item["csfr_name"] is not None:
-
-                        ax1.text(-0.55, 0.9 - ii * 0.1, "Reduced $\\chi^2$ ({} CSFR = {:.2f})".format(csfr_label, reduced_chi_2),
-                            transform=plt.gca().transAxes, fontsize=10, verticalalignment="bottom",
-                                horizontalalignment="right", bbox=props)
-                    else:
-                        ax1.text(-0.85, 0.7 - ii * 0.1, "Reduced $\\chi^2$ = {:.2f}".format(reduced_chi_2),
-                            transform=plt.gca().transAxes, fontsize=10, verticalalignment="bottom",
-                                horizontalalignment="right", bbox=props)
-
-                ax1.legend(loc = "lower right", fontsize=8, framealpha=0.5)
-
-                if "non_parametric" not in self.rate_function_name:
-
-                    if "combined" in surveys:
-                        non_combined_datasets = [survey for survey in surveys if survey != "combined"]
-                        label = "+".join(non_combined_datasets)
-                    else:
-                        label = survey
-
-
-                    param_names = self.param_names
-                    if param_names is None:
-                        param_names = ["param_" + str(i) for i in range(len(self.final_counts[survey]["result"]))]
-                    param_names = [p.replace("$", "") for p in param_names]
-                    param_names = [p.replace("\\", "") for p in param_names]
-
-
-                    df_list = self.results[s]
-
-                    if self.multiple_csfrs:
-                        csfrs = [d["csfr"].values[0] for d in df_list]
-                    else:
-                        csfrs = [None]
-
-                    extent_chi_0s = []
-                    extent_chi_1s = []
-                    extent_chi_2s = []
-                    extent_chi_3s = []
-                    sys_bar_labelled_ax2 = False
-                    for i, c in enumerate(csfrs):
-                        logging.debug(f"Processing CSFR: {c}")
-                        df = df_list[i]
-
-                        stretch_x = 5 if c != "L08" else 10
-                        stretch_y = 5
-
-                        extent_chi = [df[param_names[1]][0] - stretch_x * df[f"{param_names[1]}_error"][0],
-                                     df[param_names[1]][0] + stretch_x * df[f"{param_names[1]}_error"][0],
-                                     df[param_names[0]][0] - stretch_y * df[f"{param_names[0]}_error"][0],
-                                     df[param_names[0]][0] + stretch_y * df[f"{param_names[0]}_error"][0]]
-
-                        extent_chi_0s.append(extent_chi[0])
-                        extent_chi_1s.append(extent_chi[1])
-                        extent_chi_2s.append(extent_chi[2])
-                        extent_chi_3s.append(extent_chi[3])
-                        logging.debug(f"current df {df}")
-                        chi2_map = self.generate_chi2_map(s, extent=extent_chi, index =1, csfr = c) # this needs to be fixed
-                        chi2_map -= np.min(chi2_map)
-
-                        sigma_map = chi2_map
-
-                        # Reload param names with Latex included this time.
-
-                        if not self.multiple_csfrs:
-                            # Can't do this with multiple rates from multiple CSFRs being plotted, as which would get to
-                            # be the color map? Instead, just plot contours.
-                            im = ax2.imshow(sigma_map, extent=extent_chi, origin="lower", aspect="auto", cmap="viridis")
-                            plt.colorbar(im, ax=ax2, label="Δχ²")
-                        # Δχ² contour levels for 2 parameters (≈1σ, 2σ, 3σ confidence regions; see Numerical Recipes / χ² tables)
-                        cs = ax2.contour(sigma_map, levels=[2.30, 6.18, 11.83], extent=extent_chi, colors="k", linewidths=1)
-                        contour_level = cs.allsegs[0]
-                        segment = contour_level[0]  # This is a NumPy array of shape (N, 2)
-
-                        x_coords = segment[:, 0]
-                        min_x = np.min(x_coords)
-                        if min_x < smallest_x or smallest_x is None:
-                            smallest_x = min_x
-                        if min_x > biggest_x or biggest_x is None:
-                            biggest_x = min_x
-                        y_coords = segment[:, 1]
-                        min_y = np.min(y_coords)
-                        if min_y < smallest_y or smallest_y is None:
-                            smallest_y = min_y
-                        if min_y > biggest_y or biggest_y is None:
-                            biggest_y = min_y
-                        logging.debug(f"Scatter plotting the following values: {df[param_names[1]]}, {df[param_names[0]]}")
-
-                        chi_plot_label = f"{label}"
-                        if self.multiple_csfrs:
-                            csfr_label = c
-                            csfr_label = csfr_label.replace("$", "").replace("\\", "").replace("_", " ")
-                            # Loop through and capitalize first letter of each word
-                            for i, letter in enumerate(csfr_label):
-                                if letter.isalpha() and (i == 0 or csfr_label[i-1] == " "):
-                                    csfr_label = csfr_label[:i] + csfr_label[i].upper() + csfr_label[i+1:]
-                            chi_plot_label += f" ({csfr_label} CSFR)"
-                        # "{p}_error" is the total (stat ⊕ sys) error; "{p}_stat_error" is stat-only.
-                        # If stat-only is available, draw the total in white underneath the colored stat bar.
-                        stat_cols = [f"{param_names[1]}_stat_error", f"{param_names[0]}_stat_error"]
-                        has_stat_split = all(col in df.columns for col in stat_cols)
-                        if has_stat_split:
-                            ax2.errorbar(df[param_names[1]], df[param_names[0]],
-                                         xerr=df[f"{param_names[1]}_error"], yerr=df[f"{param_names[0]}_error"],
-                                         fmt="none", ecolor="white", elinewidth=3, capsize=0, zorder=3,
-                                         label=None if sys_bar_labelled_ax2 else "Stat ⊕ sys")
-                            sys_bar_labelled_ax2 = True
-                            ax2.errorbar(df[param_names[1]], df[param_names[0]],
-                                         xerr=df[stat_cols[0]], yerr=df[stat_cols[1]], fmt="o",
-                                         ms=5, label=chi_plot_label + " (stat)", zorder=4)
-                        else:
-                            ax2.errorbar(df[param_names[1]], df[param_names[0]],
-                                         xerr=df[f"{param_names[1]}_error"], yerr=df[f"{param_names[0]}_error"],
-                                         fmt="o", ms=5, label=chi_plot_label)
-                    if self.rate_function_name == "power_law":
-                        ax2.errorbar(1.82, 2e-5, yerr=.32 * 1e-5, xerr=.386, color = "red", fmt="o", ms=10, label="Lasker (2020)")
-                        ax2.errorbar(1.7, 2.27e-5, yerr=0.19e-5, xerr=0.21, color="cyan", fmt="o", ms=10, label="Frohmaier (2019)")
-                        ax2.errorbar(2.04, 2.32e-5, xerr=0.9, yerr=0.15e-5, color = "green", fmt="o", ms=10, label="Dilday (2010)")
-                    if "AplusB" in self.rate_function_name:
-                        ax2.errorbar(9.3e-4, 2.8e-14, xerr=3.1e-4,
-                                    yerr=1.2e-14, color="magenta", fmt="o", ms=5, label="D08)")
-                        ax2.errorbar(3.3e-4, 1.9e-14, xerr=0.2e-4, yerr=0.1e-14, color = "red", fmt="o", ms=5, label = "P12")
-                        ax2.errorbar(5.4e-4, 1.5e-14, xerr=2e-4, yerr=0.7e-14, color = "cyan", fmt="o", ms=5, label = "K08")
-                        ax2.errorbar(3.9e-4, 5.3e-14, xerr=0.7e-4, yerr=1.1e-14, color = "green", fmt="o", ms=5, label = "S06")
-                    if "power_law_dtd" in self.rate_function_name:
-                        #ax2.errorbar(2.11e-13, -1.13,  yerr=0.05,xerr=.05e-13, label = "Wiseman (2020)", color = "C0", fmt="o", ms=5)
-                        results_dict = {"G11": (-1.1, 0.1),
-                                        "P12": (-0.98, 0.05),
-                                        "M12": (-1.12, 0.08),
-                                        "W21": (-1.13, 0.05),}
-                        for i, (label, (beta, unc)) in enumerate(results_dict.items()):
-                            ax2.axhline(beta, color="C"+str(i + 3), label = label + " $\sigma$ = " + str(unc))
-                            xlim = ax2.get_xlim()
-                            #ax2.fill_between([xlim[0], xlim[1]], beta - unc, beta + unc, color="C"+str(i), alpha=0.2)
-                    if "prompt_fraction" in self.rate_function_name:
-                        plt.axvline(0.59, color = "white", linestyle = "--", label = "Simulated Value")
-                        plt.axhline(1.38e-4, color = "white", linestyle = "--")
-
-
-
-                    label_names = default_parameter_name_dictionary.get(self.rate_function_name, None)
-                    if label_names is None:
-                        label_names = param_names
-
-
-                    ax2.set_xlabel(label_names[1])
-                    ax2.set_ylabel(label_names[0])
-
-
-                    # Adaptively define the ticks
-                    extent_chi_0s = np.array(extent_chi_0s)
-                    extent_chi_1s = np.array(extent_chi_1s)
-                    extent_chi_2s = np.array(extent_chi_2s)
-                    extent_chi_3s = np.array(extent_chi_3s)
-
-                    smallest_x = np.min(extent_chi_0s)
-                    biggest_x = np.max(extent_chi_1s)
-                    smallest_y = np.min(extent_chi_2s)
-                    biggest_y = np.max(extent_chi_3s)
-
-                    #ax2.set_xlim(smallest_x, biggest_x )
-                    #ax2.set_ylim(smallest_y, biggest_y)
-                    #y_limits = smallest_y, biggest_y
-
-                    y_limits = ax2.get_ylim()
-                    y_range = y_limits[1] - y_limits[0]
-                    y_tick_spacing = y_range / 5  # Aim for around 5 ticks
-                    y_ticks = np.arange(np.ceil(y_limits[0] / y_tick_spacing) * y_tick_spacing, np.floor(y_limits[1] / y_tick_spacing) * y_tick_spacing + y_tick_spacing, y_tick_spacing)
-                    #ax2.set_yticks(y_ticks)
-
-
-                    log_norm = np.floor(np.log10(np.abs(max(y_ticks))))
-                    norm = 10**log_norm
-                    log_norm = int(log_norm)
-                    # get current y label
-
-                    if log_norm < -1 or log_norm > 1:
-                        current_ylabel = ax2.get_ylabel()
-                        # update the y label to include the normalization factor
-                        ax2.set_ylabel(f"{current_ylabel} ["+r"$\times"+"10^"+"{"+str(log_norm)+"}$]")
-                    else:
-                        norm = 1
-
-                    # Check the labels. If any are non-unique, dial up the precision until they are unique
-                    precision = 1
-                    while len(set([f"{y_tick/norm:.{precision}f}" for y_tick in y_ticks])) < len(y_ticks):
-                        precision += 1
-
-                   # ax2.set_yticklabels([f"{y_tick/norm:.{precision}f}" for y_tick in y_ticks])
-
-                    # # Do the same for x ticks
-                    # #x_limits = smallest_x, biggest_x
-                    # x_limits = ax2.get_xlim()
-                    # x_range = x_limits[1] - x_limits[0]
-                    # x_tick_spacing = x_range / 5  # Aim for around 5 ticks
-                    # x_ticks = np.arange(np.ceil(x_limits[0] / x_tick_spacing) * x_tick_spacing, np.floor(x_limits[1] / x_tick_spacing) * x_tick_spacing + x_tick_spacing, x_tick_spacing)
-                    # #ax2.set_xticks(x_ticks)
-
-                    # log_norm = np.floor(np.log10(np.abs(max(x_ticks))))
-                    # norm = 10**log_norm
-                    # log_norm = int(log_norm)
-
-                    # if "power_law_dtd" in self.rate_function_name:
-                    #     x_unit = "SNe yr$^{-1}$ Mpc$^{-3}$"
-                    # else:
-                    #     x_unit = ""
-
-                    # if log_norm < -1 or log_norm > 1:
-                    #     # get current x label
-                    #     current_xlabel = ax2.get_xlabel()
-                    #     # update the x label to include the normalization factor
-                    #     ax2.set_xlabel(f"{current_xlabel} ["+r"$\times"+"10^"+"{"+str(log_norm)+"}$]" + f" {x_unit}")
-                    # else:
-                    #     norm = 1
-                    #  # Check the labels. If any are non-unique, dial up the precision until they are unique
-                    # precision = 1
-                    # while len(set([f"{x_tick/norm:.{precision}f}" for x_tick in x_ticks])) < len(x_ticks):
-                    #     precision += 1
-                    # ax2.set_xticklabels([f"{x_tick/norm:.{precision}f}" for x_tick in x_ticks])
-
-                    ax2.legend(loc = "upper right", fontsize=8, ncol = 2)
-
-        fig.savefig("summary_plot.png")
+    def summary_plot(self, x_zoom=1.0):
+        """ Generate a plot of the results, including predicted vs observed counts and chi2 contours.
+
+        x_zoom scales the width of the right-hand panel's x range about its center (e.g. 0.8 = 80% as wide).
+        """
+        plotting.summary_plot(self, x_zoom=x_zoom)
 
     def calculate_covariance(self, PROB_THRESH=0.5):
         """Calculate systematic covariance matrix for each survey.
@@ -1895,40 +1465,8 @@ class sauron_runner:
 
 
                 if self.args.debug:
-
-                    plt.clf()
-                    ncols = 3 if cov_fitopt is None else 4
-
-                    plt.subplot(1, ncols, 1)
-                    plt.imshow(reduced_cov, origin="lower")
-                    plt.colorbar(label="Reduced Covariance")
-                    plt.title(f"Reduced Systematic Covariance Matrix for {survey}")
-                    plt.xlabel("Redshift Bin")
-                    plt.ylabel("Redshift Bin")
-                    plt.subplot(1, ncols, 2)
-                    plt.imshow(reduced_cov_thresh, origin="lower")
-                    plt.colorbar(label="Reduced Covariance")
-                    plt.title(f"Reduced Threshold Covariance Matrix for {survey}")
-                    plt.xlabel("Redshift Bin")
-                    plt.ylabel("Redshift Bin")
-                    plt.subplot(1, ncols, 3)
-                    plt.imshow(reduced_cov_rate_norm, origin="lower")
-                    plt.colorbar(label="Reduced Covariance")
-                    plt.title(f"Reduced Rate Norm Covariance Matrix for {survey}")
-                    plt.xlabel("Redshift Bin")
-                    plt.ylabel("Redshift Bin")
-                    if cov_fitopt is not None:
-                        plt.subplot(1, ncols, 4)
-                        fit_sd = np.sqrt(np.diag(cov_fitopt))
-                        fit_sd[fit_sd == 0] = 1
-                        plt.imshow(cov_fitopt / np.outer(fit_sd, fit_sd), origin="lower")
-                        plt.colorbar(label="Reduced Covariance")
-                        plt.title(f"Reduced FITOPT Covariance Matrix for {survey}")
-                        plt.xlabel("Redshift Bin")
-                        plt.ylabel("Redshift Bin")
-                    path = f"plots/cov_sys_{survey}.png"
-                    logging.debug(f"Saving systematic covariance plot to {path}")
-                    plt.savefig(path)
+                    plotting.plot_systematic_covariance(survey, reduced_cov, reduced_cov_thresh,
+                                                        reduced_cov_rate_norm, cov_fitopt)
             else:
                 cov_sys = None
 
@@ -2018,27 +1556,7 @@ class sauron_runner:
         logging.info(f"Cut systematic sigma per bin for {survey}: {np.sqrt(np.diag(cov_cut))}")
 
         if getattr(self.args, "debug", False):
-            plt.clf()
-            fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
-            d = np.sqrt(np.diag(cov_cut))
-            denom = np.outer(d, d)
-            denom[denom == 0] = 1
-            im = ax1.imshow(cov_cut / denom, origin="lower", vmin=-1, vmax=1, cmap="RdBu_r")
-            fig.colorbar(im, ax=ax1, label="Reduced Covariance")
-            ax1.set_title(f"Reduced Cut Systematic Covariance for {survey}")
-            ax1.set_xlabel("Redshift Bin")
-            ax1.set_ylabel("Redshift Bin")
-            for delta, label in zip(deltas, labels):
-                frac = np.divide(delta, n_nom, out=np.zeros_like(delta), where=n_nom != 0)
-                ax2.plot(z_centers, frac, marker="o", label=label)
-            ax2.axhline(0, color="k", linestyle="--", lw=1)
-            ax2.set_xlabel("Redshift")
-            ax2.set_ylabel(r"$\Delta$ / n$_{\mathrm{nom}}$")
-            ax2.legend(fontsize=8)
-            path = f"plots/cov_cut_sys_{survey}.png"
-            logging.debug(f"Saving cut systematic covariance plot to {path}")
-            fig.savefig(path)
-            plt.close(fig)
+            plotting.plot_cut_systematics(survey, cov_cut, deltas, labels, n_nom, z_centers)
 
         existing = self.fit_args_dict["cov_sys"].get(survey)
         self.fit_args_dict["cov_sys"][survey] = cov_cut if existing is None else existing + cov_cut
@@ -2380,6 +1898,14 @@ class sauron_runner:
         key = "SUBSET" if subset_version else "CUTS"
         cuts = files_input.get(key, None) if cuts is None else cuts
         logging.debug(f"I found the following cuts for survey {survey} with subset_version={subset_version}: {cuts}")
+
+        # Cut-flow bookkeeping for the real/fake DATA_ALL datasets: {dataset_key: [(stage, N, N_spec_Ia), ...]}
+        cut_flow = {}
+        if not subset_version:
+            for i in range(n_datasets):
+                data_key = f"{survey}_DATA_ALL_{i+1}"
+                if datasets.get(data_key) is not None:
+                    cut_flow[data_key] = [("Before cuts", *self._cut_flow_counts(datasets[data_key]))]
         if cuts is not None:
             for col in list(cuts.keys()):
                 min_val, max_val = self._parse_cut_spec(survey, col, cuts[col])
@@ -2422,6 +1948,10 @@ class sauron_runner:
                         datasets[f"{survey}_DATA_ALL_{i+1}"].apply_cut(col, min_val, max_val)
                         after = datasets[f"{survey}_DATA_ALL_{i+1}"].total_counts
                         logging.debug(f"Applied cut to {survey}_DATA_ALL_{i+1}: before={before}, after={after} fraction_kept={after/before if before > 0 else 0}")
+                        if f"{survey}_DATA_ALL_{i+1}" in cut_flow:
+                            cut_flow[f"{survey}_DATA_ALL_{i+1}"].append(
+                                (f"{col} in [{min_val:g}, {max_val:g}]",
+                                 *self._cut_flow_counts(datasets[f"{survey}_DATA_ALL_{i+1}"])))
                     if datasets.get(f"{survey}_DATA_IA_{i+1}") is not None:
                         before = datasets[f"{survey}_DATA_IA_{i+1}"].total_counts
                         datasets[f"{survey}_DATA_IA_{i+1}"].apply_cut(col, min_val, max_val)
@@ -2432,91 +1962,70 @@ class sauron_runner:
                         datasets[f"{survey}_DATA_CC_{i+1}"].apply_cut(col, min_val, max_val)
                         logging.debug(f"After cut, {datasets[f'{survey}_DATA_CC_{i+1}'].total_counts} entries remain")
 
+        for idx, (data_key, rows) in enumerate(cut_flow.items()):
+            self._print_cut_flow_table(survey, data_key, rows, verbose=(idx == 0))
+
+    @staticmethod
+    def _cut_flow_counts(dataset, mask=None):
+        """Return (N, N_spec_Ia) for a dataset, optionally restricted to a boolean mask over its rows.
+        N_spec_Ia is None if the dataset has no spectroscopic type info (see SPEC_IA_VALS in the config)."""
+        df = dataset.df if mask is None else dataset.df[mask]
+        spec_col = getattr(dataset, "spec_type_col", None)
+        if spec_col is None or spec_col not in df.columns:
+            return len(df), None
+        return len(df), int(df[spec_col].isin(dataset.spec_ia_vals).sum())
+
+    def _print_cut_flow_table(self, survey, data_key, rows, verbose=True):
+        """Append the redshift-range and SCONE stages (applied later, during the fit) to the cut-flow rows
+        and log a table of how many SNe (and spec-confirmed Ias) survive each stage."""
+        dataset = self.datasets[data_key]
+        rows = list(rows)
+
+        # Redshift range: not a df cut, but SNe outside the z bins never enter z_counts.
+        z_bins = self.fit_args_dict["z_bins"][survey]
+        z = dataset.df[dataset.z_col]
+        z_mask = (z >= z_bins[0]) & (z <= z_bins[-1])
+        rows.append((f"{dataset.z_col} in [{z_bins[0]:g}, {z_bins[-1]:g}] (fit z range)",
+                     *self._cut_flow_counts(dataset, z_mask)))
+
+        # SCONE threshold, as used by z_counts(prob_thresh=...) in the fit.
+        # args built by hand (e.g. in tests) may lack prob_thresh; then the SCONE row is just omitted.
+        prob_thresh = None if getattr(self.args, "cheat_cc", False) else getattr(self.args, "prob_thresh", None)
+        if prob_thresh is not None and dataset.scone_col is not None:
+            scone_mask = z_mask & (dataset.prob_scone() > prob_thresh)
+            rows.append((f"{dataset.scone_col} > {prob_thresh:g} (fit)",
+                         *self._cut_flow_counts(dataset, scone_mask)))
+
+        n0, s0 = rows[0][1], rows[0][2]
+        have_spec = s0 is not None
+
+        def pct(n, ref):
+            return f"{100 * n / ref:.1f}%" if ref else "n/a"
+
+        table = []
+        prev_n, prev_s = n0, s0
+        for stage, n, s in rows:
+            entry = {"Stage": stage, "N lost": prev_n - n, "N remaining": n, "% remaining": pct(n, n0)}
+            if have_spec:
+                entry.update({"SpecIa lost": prev_s - s, "SpecIa remaining": s, "SpecIa % remaining": pct(s, s0)})
+            table.append(entry)
+            prev_n, prev_s = n, s
+        table_str = pd.DataFrame(table).to_string(index=False)
+
+        header = f"Cut flow for {data_key} (cumulative; % relative to before cuts)"
+        if not have_spec:
+            header += " [no spec-Ia column: set SPEC_IA_VALS under DATA_ALL in the config]"
+        if verbose:
+            logging.info(f"{header}\n{table_str}")
+        else:
+            logging.debug(f"{header}\n{table_str}")
+
     def perform_sanity_checks(self, survey):
         """Perform sanity checks on the datasets and fit arguments."""
         logging.debug("Performing sanity checks on datasets")
         # DUMP should be larger than SIM in all bins
         if self.args.plot:
-            LaurenNicePlots()
-            plt.clf()
-            # for surv in ["DUMP_ALL", "SIM_ALL", "DATA_ALL_1"]:
-            #     if surv == "DUMP_ALL":
-            #         plt.subplot(1, 2, 1)
-            #     if surv == "DATA_ALL_1":
-            #         plt.subplot(1, 2, 2)
-            #     zcol = self.datasets[f"{survey}_{surv}"].z_col
-            #     try:
-            #         plt.scatter(self.datasets[f"{survey}_{surv}"].df["SIM_PEAKMJD"], self.datasets[f"{survey}_{surv}"].df[zcol], alpha=0.5, label=surv)
-            #     except Exception as _:
-            #         plt.scatter(self.datasets[f"{survey}_{surv}"].df["PEAKMJD"], self.datasets[f"{survey}_{surv}"].df[zcol], alpha=0.5, label=surv)
-            # plt.xlabel("Peak MJD")
-            # plt.ylabel("Recovered Redshift")
-            # plt.legend()
-            # #plt.yscale("log")
-            # plt.savefig(f"sanity_check_peakmjd_{survey}.png")
-
-
-            plt.figure(figsize=(8, 8))
-            ax1 = plt.subplot(2, 1, 1)
-            plt.tight_layout(pad=3.0)
-
-            bins = np.linspace(np.min(self.datasets[f"{survey}_DUMP_ALL"].df[self.datasets[f"{survey}_DUMP_ALL"].z_col]),
-                               np.max(self.datasets[f"{survey}_DUMP_ALL"].df[self.datasets[f"{survey}_DUMP_ALL"].z_col]), 20)
-
-            labels = ["Uncut Simulation CC", "Uncut Simulation IA", "Simulated Detected IA", "Simulated Detected CC"]
-            for i, ds in enumerate([f"{survey}_DUMP_CC", f"{survey}_DUMP_IA", f"{survey}_SIM_IA", f"{survey}_SIM_CC"]):
-                data = self.datasets[ds].df
-                zcol = self.datasets[ds].z_col
-                plt.hist(data[zcol], bins=bins, alpha=1.0, label=labels[i], histtype="step", linewidth=2)
-
-            plt.xlabel("Redshift")
-            plt.ylabel("Counts")
-            plt.yscale("log")
-            plt.legend(fontsize=12)
-            plt.subplot(2, 1, 2, sharex=ax1)
-
-            bins = np.linspace(np.min(self.datasets[f"{survey}_DUMP_ALL"].df[self.datasets[f"{survey}_DUMP_ALL"].z_col]),
-                               np.max(self.datasets[f"{survey}_DUMP_ALL"].df[self.datasets[f"{survey}_DUMP_ALL"].z_col]), 10)
-
-            labels = ["Uncut Simulation IA+CC", "Simulated Detected IA+CC", f"{survey} Data"]
-            for i, ds in enumerate([f"{survey}_DUMP_ALL", f"{survey}_SIM_ALL", f"{survey}_DATA_ALL_1"]):
-                data = self.datasets[ds].df
-                zcol = self.datasets[ds].z_col
-                if "DATA" in ds:
-                    plt.hist(data[zcol], bins=bins, alpha=1, label=labels[i], histtype="step", linewidth=2, color="black")
-                else:
-                    plt.hist(data[zcol], bins=bins, alpha=1, label=labels[i], histtype="step", linewidth=2)
-
-
-            plt.xlabel("Redshift")
-            plt.yscale("log")
-            plt.ylabel("Counts")
-            plt.legend(fontsize=12)
-            plt.tight_layout(pad=3.0)
-            plt.suptitle(f"Simulation and Data Counts for {survey}", fontsize=16)
-            path = f"debug_plots/sanity_check_counts_{survey}.png"
-            logging.debug(f"Saving sanity check plots {path}")
-            plt.savefig(path)
-
-            plt.clf()
-            bins = np.linspace(0, 1, 20)
-            labels = ["Simulated Detected IA+CC", f"{survey} Data"]
-            for i, ds in enumerate([f"{survey}_SIM_ALL", f"{survey}_DATA_ALL_1"]):
-                data = self.datasets[ds].df
-                zcol = self.datasets[ds].z_col
-                scone_col = self.datasets[ds].scone_col
-                if "DATA" in ds:
-                    plt.hist(data[scone_col], bins=bins, alpha=1, label=labels[i], histtype="step", linewidth=2, color="black")
-                else:
-                    plt.hist(data[scone_col], bins=bins, alpha=1, label=labels[i], histtype="step", linewidth=2)
-            plt.xlabel("Scone Probability")
-            plt.ylabel("Counts")
-            plt.yscale("log")
-            plt.legend()
-            path = f"debug_plots/sanity_check_scone_{survey}.png"
-
-            logging.debug(f"Saving sanity check plots {path}")
-            plt.savefig(path)
+            plotting.plot_sanity_checks(self.datasets, survey)
 
         if any(self.datasets[f"{survey}_DUMP_ALL"].z_counts(self.fit_args_dict["z_bins"][survey]) < self.datasets[f"{survey}_SIM_ALL"].z_counts(self.fit_args_dict["z_bins"][survey])):
             raise ValueError(f"DUMP_ALL dataset has fewer counts than SIM_ALL dataset in at least one redshift bin for survey {survey}!")
