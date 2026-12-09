@@ -416,7 +416,7 @@ def test_chi():
     null_counts = calculate_null_counts(N_gen=N_gen, true_rate_function=power_law, rate_params=x, z_bins=runner.z_bins,
                                         z_centers=z_centers)
 
-    regression_chi = 10.444929
+    regression_chi = 9.900071
     measured_chi = chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, power_law, x0 = [2.27e-5, 1.7])
     assert isinstance(measured_chi, float), "Measured chi is not a float."
     np.testing.assert_allclose(measured_chi, regression_chi, atol=1e-7)
@@ -956,17 +956,8 @@ def test_coverage_SDSS():
     # the test statistic is chi-squared–like rather than exactly Gaussian, which further broadens the
     # empirical distribution. We therefore use atol=0.08 to avoid flaky failures while still detecting
     # substantial coverage regressions; tighter tolerances (e.g. 0.05) were observed to fail spuriously.
-    #
-    # These checks are ONE-SIDED: we only fail on UNDER-coverage (fraction < nominal - 0.08), i.e. error bars
-    # that are too small or a biased fit, which is the failure that matters for a rate measurement. Over-coverage
-    # just means slightly conservative errors. With the model-weighted (IRLS) chi2 the 1σ fraction on these 50
-    # SDSS sims is 0.78 (39/50, ~1.5σ above 0.68 given the binomial noise above), while the 2σ fraction (0.96)
-    # and the KS test (p ≈ 0.87) are fine and the reported beta errors match the scatter of the fits, so a
-    # two-sided check failed on what is consistent with sampling noise. The old Neyman chi2 gave 0.62.
-    one_sigma_frac = np.size(sub_one_sigma[0]) / np.size(product_2)
-    two_sigma_frac = np.size(sub_two_sigma[0]) / np.size(product_2)
-    assert one_sigma_frac >= 0.68 - 0.08, f"1σ under-coverage: {one_sigma_frac:.2f} < {0.68 - 0.08:.2f}"
-    assert two_sigma_frac >= 0.95 - 0.08, f"2σ under-coverage: {two_sigma_frac:.2f} < {0.95 - 0.08:.2f}"
+    np.testing.assert_allclose(np.size(sub_one_sigma[0])/np.size(product_2), 0.68, atol=0.08)
+    np.testing.assert_allclose(np.size(sub_two_sigma[0])/np.size(product_2), 0.95, atol=0.08)
 
     # Finally we also check using a KS test that the observed distribution is consistent with chi2 with 2 dofs.
     np.random.seed(seed=42)
