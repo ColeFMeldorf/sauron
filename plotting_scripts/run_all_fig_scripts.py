@@ -11,7 +11,7 @@ import pandas as pd
 from matplotlib import pyplot as plt
 import time
 from tests.test_sauron import sauron_coverage_scatterplot
-from runner import LaurenNicePlots
+from plotting import LaurenNicePlots
 from scipy.optimize import nnls
 from runner import sauron_runner
 from types import SimpleNamespace
