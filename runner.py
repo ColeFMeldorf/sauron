@@ -37,7 +37,7 @@ matplotlib_logger.setLevel(logging.WARNING)
 # Logging is configured by the CLI entrypoint (sauron.py). Avoid configuring global logging on import.
 
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)
+logger.setLevel(logging.INFO)
 
 
 def update_rcParams(key, val):
@@ -1034,18 +1034,18 @@ class sauron_runner:
         binned_rate = n_data / (np.sum(null_counts * eff_ij * f_norms, axis=0))
 
 
-        fJ_0 = self.rate_function(z_centers, self.x0)
-        Ei = np.sum(null_counts * eff_ij * f_norm * fJ_0, axis=0)
-        var_Ei = np.abs(Ei)
-        var_Si = np.sum(null_counts * eff_ij * f_norm**2 * fJ_0**2, axis=0)
+        # fJ_0 = self.rate_function(z_centers, self.x0)
+        # Ei = np.sum(null_counts * eff_ij * f_norm * fJ_0, axis=0)
+        # var_Ei = np.abs(Ei)
+        # var_Si = np.sum(null_counts * eff_ij * f_norm**2 * fJ_0**2, axis=0)
 
-        cov_stat = np.diag(var_Ei + var_Si)
+        # cov_stat = np.diag(var_Ei + var_Si)
 
-        cov = cov_stat + cov_sys
+        # cov = cov_stat + cov_sys
 
-        cov_mat_in_rate = cov / (np.sum(null_counts * eff_ij * f_norms, axis=0)[:, None] *
-             np.sum(null_counts * eff_ij * f_norms, axis=0)[None, :])
-        np.save(f"plots/cov_mat_in_rate_{survey}.npy", cov_mat_in_rate)
+        # cov_mat_in_rate = cov / (np.sum(null_counts * eff_ij * f_norms, axis=0)[:, None] *
+        #      np.sum(null_counts * eff_ij * f_norms, axis=0)[None, :])
+        # np.save(f"plots/cov_mat_in_rate_{survey}.npy", cov_mat_in_rate)
 
         np.save(f"plots/binned_rate_{survey}.npy", binned_rate)
         if "non_parametric" in self.rate_function_name:
@@ -1259,30 +1259,15 @@ class sauron_runner:
 #        self.final_counts[survey]["binned_rate_84"] = Ei_84  # Come back and fix this! !!!!! XXX !!! XXX
 #        self.final_counts[survey]["binned_rate_16"] = Ei_16 # This should work
 
-        binned_rate_84 = Ei_84 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
-        binned_rate_16 = Ei_16 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        #binned_rate_84 = Ei_84 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        #binned_rate_16 = Ei_16 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        binned_rate_84 = (n_data + np.sqrt(n_data)) / \
+         (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        binned_rate_16 = (n_data - np.sqrt(n_data)) / \
+        (np.sum(null_counts * eff_ij * f_norms, axis=0))
         np.save(f"plots/binned_rate_84_{survey}.npy", binned_rate_84)
         np.save(f"plots/binned_rate_16_{survey}.npy", binned_rate_16)
         Ei_50 = np.percentile(Ei_draws, 50, axis=1)
-
-        # plt.figure(figsize=(8, 6))
-        # plt.plot(z_centers, n_data, 'o', label='Data', ms=5)
-        # plt.plot(z_centers, Ei, label='Best Fit', ms=5)
-        # plt.plot(z_centers, Ei_16, label='16th Percentile', linestyle='--', color='orange')
-        # plt.plot(z_centers, Ei_84, label='84th Percentile', linestyle='--', color='orange')
-        # plt.plot(z_centers, Ei_50, label='Median', linestyle='-.', color='green')
-        # for i in range(n_draws):
-        #     plt.plot(z_centers, Ei_draws[:, i], color='gray', alpha=0.03)
-
-        # #plt.plot(z_centers, Ei_high, label='High Parameters Fit', color='red')
-        # #plt.plot(z_centers, Ei_low, label='Low Parameters Fit', color='blue')
-
-        # plt.xlabel("Redshift")
-        # plt.ylabel("Counts")
-        # plt.title(f"Fit and Parameter Draws for {survey}")
-        # plt.legend()
-        # plt.savefig(f"fit_and_draws_{survey}.png")
-
 
         self.final_counts[survey]["predicted_counts"] = Ei
         self.final_counts[survey]["x0_counts"] = x0_counts
@@ -1589,8 +1574,15 @@ class sauron_runner:
                         ax1.plot(z_centers_fine, rate_fine, label=label, color = "C"+str(color_index))
                     else:
                         ax1.plot(z_centers, rate_fine, label=label, color = "C"+str(color_index))
-                    ax1.fill_between(z_centers, predicted_rate_16, predicted_rate_84, color="C"+str(color_index), alpha=0.5)
-                    # , label="1 sigma confidence region"
+
+                    if len(things_to_plot) == 1:
+                        label = "1 sigma confidence region"
+                        color = "gray"
+                    else:
+                        label = None
+                        color = "C"+str(color_index)
+
+                    ax1.fill_between(z_centers, predicted_rate_16, predicted_rate_84, color=color, alpha=0.5, label=label)
 
 
 
@@ -1662,7 +1654,6 @@ class sauron_runner:
                         extent_chi_1s.append(extent_chi[1])
                         extent_chi_2s.append(extent_chi[2])
                         extent_chi_3s.append(extent_chi[3])
-                        logging.debug(f"current df {df}")
                         chi2_map = self.generate_chi2_map(s, extent=extent_chi, index =1, csfr = c) # this needs to be fixed
                         chi2_map -= np.min(chi2_map)
 
@@ -1731,7 +1722,6 @@ class sauron_runner:
                         ax2.errorbar(5.4e-4, 1.5e-14, xerr=2e-4, yerr=0.7e-14, color = "cyan", fmt="o", ms=5, label = "K08")
                         ax2.errorbar(3.9e-4, 5.3e-14, xerr=0.7e-4, yerr=1.1e-14, color = "green", fmt="o", ms=5, label = "S06")
                     if "power_law_dtd" in self.rate_function_name:
-                        #ax2.errorbar(2.11e-13, -1.13,  yerr=0.05,xerr=.05e-13, label = "Wiseman (2020)", color = "C0", fmt="o", ms=5)
                         results_dict = {"G11": (-1.1, 0.1),
                                         "P12": (-0.98, 0.05),
                                         "M12": (-1.12, 0.08),
@@ -1766,15 +1756,16 @@ class sauron_runner:
                     smallest_y = np.min(extent_chi_2s)
                     biggest_y = np.max(extent_chi_3s)
 
-                    #ax2.set_xlim(smallest_x, biggest_x )
-                    #ax2.set_ylim(smallest_y, biggest_y)
-                    #y_limits = smallest_y, biggest_y
+                    # Pin the axes to the chi2 map extent (union of extents if multiple CSFRs) so the
+                    # background map fills the panel instead of being shrunk by literature points etc.
+                    ax2.set_xlim(smallest_x, biggest_x)
+                    ax2.set_ylim(smallest_y, biggest_y)
 
                     y_limits = ax2.get_ylim()
                     y_range = y_limits[1] - y_limits[0]
                     y_tick_spacing = y_range / 5  # Aim for around 5 ticks
                     y_ticks = np.arange(np.ceil(y_limits[0] / y_tick_spacing) * y_tick_spacing, np.floor(y_limits[1] / y_tick_spacing) * y_tick_spacing + y_tick_spacing, y_tick_spacing)
-                    #ax2.set_yticks(y_ticks)
+                    ax2.set_yticks(y_ticks)
 
 
                     log_norm = np.floor(np.log10(np.abs(max(y_ticks))))
@@ -2380,6 +2371,14 @@ class sauron_runner:
         key = "SUBSET" if subset_version else "CUTS"
         cuts = files_input.get(key, None) if cuts is None else cuts
         logging.debug(f"I found the following cuts for survey {survey} with subset_version={subset_version}: {cuts}")
+
+        # Cut-flow bookkeeping for the real/fake DATA_ALL datasets: {dataset_key: [(stage, N, N_spec_Ia), ...]}
+        cut_flow = {}
+        if not subset_version:
+            for i in range(n_datasets):
+                data_key = f"{survey}_DATA_ALL_{i+1}"
+                if datasets.get(data_key) is not None:
+                    cut_flow[data_key] = [("Before cuts", *self._cut_flow_counts(datasets[data_key]))]
         if cuts is not None:
             for col in list(cuts.keys()):
                 min_val, max_val = self._parse_cut_spec(survey, col, cuts[col])
@@ -2422,6 +2421,10 @@ class sauron_runner:
                         datasets[f"{survey}_DATA_ALL_{i+1}"].apply_cut(col, min_val, max_val)
                         after = datasets[f"{survey}_DATA_ALL_{i+1}"].total_counts
                         logging.debug(f"Applied cut to {survey}_DATA_ALL_{i+1}: before={before}, after={after} fraction_kept={after/before if before > 0 else 0}")
+                        if f"{survey}_DATA_ALL_{i+1}" in cut_flow:
+                            cut_flow[f"{survey}_DATA_ALL_{i+1}"].append(
+                                (f"{col} in [{min_val:g}, {max_val:g}]",
+                                 *self._cut_flow_counts(datasets[f"{survey}_DATA_ALL_{i+1}"])))
                     if datasets.get(f"{survey}_DATA_IA_{i+1}") is not None:
                         before = datasets[f"{survey}_DATA_IA_{i+1}"].total_counts
                         datasets[f"{survey}_DATA_IA_{i+1}"].apply_cut(col, min_val, max_val)
@@ -2431,6 +2434,64 @@ class sauron_runner:
                         logging.debug(f"Applying cuts to {survey}_DATA_CC_{i+1}, from {datasets[f'{survey}_DATA_CC_{i+1}'].total_counts} entries")
                         datasets[f"{survey}_DATA_CC_{i+1}"].apply_cut(col, min_val, max_val)
                         logging.debug(f"After cut, {datasets[f'{survey}_DATA_CC_{i+1}'].total_counts} entries remain")
+
+        for idx, (data_key, rows) in enumerate(cut_flow.items()):
+            self._print_cut_flow_table(survey, data_key, rows, verbose=(idx == 0))
+
+    @staticmethod
+    def _cut_flow_counts(dataset, mask=None):
+        """Return (N, N_spec_Ia) for a dataset, optionally restricted to a boolean mask over its rows.
+        N_spec_Ia is None if the dataset has no spectroscopic type info (see SPEC_IA_VALS in the config)."""
+        df = dataset.df if mask is None else dataset.df[mask]
+        spec_col = getattr(dataset, "spec_type_col", None)
+        if spec_col is None or spec_col not in df.columns:
+            return len(df), None
+        return len(df), int(df[spec_col].isin(dataset.spec_ia_vals).sum())
+
+    def _print_cut_flow_table(self, survey, data_key, rows, verbose=True):
+        """Append the redshift-range and SCONE stages (applied later, during the fit) to the cut-flow rows
+        and log a table of how many SNe (and spec-confirmed Ias) survive each stage."""
+        dataset = self.datasets[data_key]
+        rows = list(rows)
+
+        # Redshift range: not a df cut, but SNe outside the z bins never enter z_counts.
+        z_bins = self.fit_args_dict["z_bins"][survey]
+        z = dataset.df[dataset.z_col]
+        z_mask = (z >= z_bins[0]) & (z <= z_bins[-1])
+        rows.append((f"{dataset.z_col} in [{z_bins[0]:g}, {z_bins[-1]:g}] (fit z range)",
+                     *self._cut_flow_counts(dataset, z_mask)))
+
+        # SCONE threshold, as used by z_counts(prob_thresh=...) in the fit. args built by hand (e.g. in tests)
+        # may not set prob_thresh; then the SCONE row is left out of this (logging-only) table.
+        prob_thresh = None if getattr(self.args, "cheat_cc", False) else getattr(self.args, "prob_thresh", None)
+        if prob_thresh is not None and dataset.scone_col is not None:
+            scone_mask = z_mask & (dataset.prob_scone() > prob_thresh)
+            rows.append((f"{dataset.scone_col} > {prob_thresh:g} (fit)",
+                         *self._cut_flow_counts(dataset, scone_mask)))
+
+        n0, s0 = rows[0][1], rows[0][2]
+        have_spec = s0 is not None
+
+        def pct(n, ref):
+            return f"{100 * n / ref:.1f}%" if ref else "n/a"
+
+        table = []
+        prev_n, prev_s = n0, s0
+        for stage, n, s in rows:
+            entry = {"Stage": stage, "N lost": prev_n - n, "N remaining": n, "% remaining": pct(n, n0)}
+            if have_spec:
+                entry.update({"SpecIa lost": prev_s - s, "SpecIa remaining": s, "SpecIa % remaining": pct(s, s0)})
+            table.append(entry)
+            prev_n, prev_s = n, s
+        table_str = pd.DataFrame(table).to_string(index=False)
+
+        header = f"Cut flow for {data_key} (cumulative; % relative to before cuts)"
+        if not have_spec:
+            header += " [no spec-Ia column: set SPEC_IA_VALS under DATA_ALL in the config]"
+        if verbose:
+            logging.info(f"{header}\n{table_str}")
+        else:
+            logging.debug(f"{header}\n{table_str}")
 
     def perform_sanity_checks(self, survey):
         """Perform sanity checks on the datasets and fit arguments."""
