@@ -1108,23 +1108,40 @@ class sauron_runner:
             return chi2(params * scales, *args)
 
 
-        result = minimize(
+        def _irls_minimize(cov_sys_arg, max_iter=20, rtol=1e-4):
+            """Minimize chi2 with the stat variance frozen at x_ref, then set x_ref to the new best fit and
+            repeat until it stops moving: iteratively reweighted least squares, which converges to the Poisson
+            maximum-likelihood fit. Returns the last minimize result (scaled space) and the converged x_ref."""
+            x_ref = np.array(self.x0, dtype=float)
+            for it in range(max_iter):
+                res = minimize(
                     scaled_chi2,
-                    x0=self.x0 / scales,
+                    x0=x_ref / scales,
                     args=(null_counts, f_norms, z_centers, eff_ij,
-                            n_data, self.rate_function, self.x0, cov_sys),
+                          n_data, self.rate_function, self.x0, cov_sys_arg, x_ref),
                     method=None,
                     bounds=bounds,
                 )
+                x_new = res.x * scales
+                converged = np.allclose(x_new / scales, x_ref / scales, rtol=rtol, atol=rtol)
+                x_ref = x_new
+                if converged:
+                    logging.debug(f"IRLS converged after {it + 1} iterations: {x_ref}")
+                    break
+            else:
+                logging.warning(f"IRLS did not converge in {max_iter} iterations for survey {survey}; "
+                                f"last x_ref = {x_ref}")
+            return res, x_ref
 
-
+        result, x_ref = _irls_minimize(cov_sys)
         fit_params = result.x * scales
         logging.debug(f"Minimize Result: {fit_params}")
 
 
-        # This calculation of cov matrix is only valid if minimizing chi2
+        # This calculation of cov matrix is only valid if minimizing chi2. The weights stay frozen at the
+        # converged x_ref, so this is the Poisson Fisher information.
         H = _numerical_hessian(scaled_chi2, result.x, args=(null_counts, f_norms, z_centers, eff_ij,
-                               n_data, self.rate_function, self.x0, cov_sys))
+                               n_data, self.rate_function, self.x0, cov_sys, x_ref))
         cov_x = 2 * np.linalg.inv(H) * scales[:, np.newaxis] * scales[np.newaxis, :]
         logging.debug(f"Standard errors: {np.sqrt(np.diag(cov_x))}")
         chi_squared = result.fun
@@ -1132,18 +1149,11 @@ class sauron_runner:
 
 
         # Redo the above without the cov_sys to determine the systematic_error
-        no_sys_result = minimize(
-                    scaled_chi2,
-                    x0=self.x0 / scales,
-                    args=(null_counts, f_norms, z_centers, eff_ij,
-                            n_data, self.rate_function, self.x0, None),
-                    method=None,
-                    bounds=bounds,
-                )
+        no_sys_result, no_sys_x_ref = _irls_minimize(None)
         no_sys_fit_params = no_sys_result.x * scales
         logging.debug(f"Minimize Result without sys cov: {no_sys_fit_params}")
         H_no_sys = _numerical_hessian(scaled_chi2, no_sys_result.x, args=(null_counts, f_norms, z_centers, eff_ij,
-                                      n_data, self.rate_function, self.x0, None))
+                                      n_data, self.rate_function, self.x0, None, no_sys_x_ref))
         no_sys_cov_x = 2 * np.linalg.inv(H_no_sys) * scales[:, np.newaxis] * scales[np.newaxis, :]
         logging.debug(f"Standard errors without sys cov: {np.sqrt(np.diag(no_sys_cov_x))}")
         no_sys_chi_squared = no_sys_result.fun
@@ -1189,7 +1199,8 @@ class sauron_runner:
             grid_result = grid_marginalized_errors(chi2, grid, chi2_kwargs = {"null_counts": null_counts, "f_norm": f_norms,
                                                                 "z_centers": z_centers, "eff_ij": eff_ij,
                                                                 "n_data": n_data, "rate_function": self.rate_function,
-                                                                "cov_sys": cov_sys, "x0": self.x0})
+                                                                "cov_sys": cov_sys, "x0": self.x0,
+                                                                "x_ref": x_ref})
 
             high_uncs = []
             low_uncs = []
@@ -1438,6 +1449,12 @@ class sauron_runner:
 
         rate_function = self.rate_function if csfr is None else self.rate_functions[csfr]
 
+        # Hold the stat variance at the best fit (as the fit's last IRLS step does), so the map's
+        # delta-chi2 contours match the fit's errors.
+        # results columns carry the names without LaTeX markup (as summary_plot strips them)
+        result_cols = [p.replace("$", "").replace("\\", "") for p in param_names]
+        x_ref = tuple(self.results[survey][0][result_cols].values[0])
+
         for i, a in enumerate(np.linspace(extent[2], extent[3], n_samples)):
             for j, b in enumerate(np.linspace(extent[0], extent[1], n_samples)):
 
@@ -1455,7 +1472,8 @@ class sauron_runner:
                                    n_data,
                                    rate_function,
                                    x0=self.x0,
-                                   cov_sys=fit_args_dict["cov_sys"][survey])
+                                   cov_sys=fit_args_dict["cov_sys"][survey],
+                                   x_ref=x_ref)
                 # Note this is now unsquared
                 chi2_map[i][j] = np.sum(chi2_result)
         return chi2_map

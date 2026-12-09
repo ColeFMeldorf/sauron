@@ -1,5 +1,6 @@
 import copy
 import glob
+import logging
 import os
 import re
 import pathlib
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import numpy as np
 import yaml
+import matplotlib
 import pandas as pd
 from matplotlib import pyplot as plt
 import time
@@ -43,6 +45,9 @@ HOURGLASS_PROMPT_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourgla
 HOURGLASS_PROMPT_BINNED_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_binned.yml"
 # fig 14's config, but on every realization (DATA_ALL wildcard, as in the binned config)
 HOURGLASS_PROMPT_ALLREAL_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_allreal.yml"
+# the DES+SDSS coverage config (fig 4/6) with a binned (non_parametric_histogram) rate
+SDSS_PLUS_DES_COVERAGE_BINNED_CONFIG = ("/home/colefmeldorf/sauron/config_files/"
+                                        "config_SDSS_uband_DES_SDSSMATCH_coverage_binned.yml")
 
 
 def get_function_name():
@@ -505,7 +510,7 @@ def binned_dtd_plot(df, realization_row=2, error_col="stat_error"):
         fP = 0.59
         true_rate = dtd_rate_vec(z_centers, prompt_fraction_DTD, (eta_val, fP), {},
                                  csfr_func=csfr_double_power_law_uncorrected)  # SNe / yr / Mpc^3
-        Phi_true, _ = recover_dtd_weighted(true_rate, sigma, A, nonnegative=True)
+        Phi_true, _ = recover_dtd_weighted(true_rate, sigma, A, nonnegative=True, R_err_peryr=measured_rate)
         print("Measured / true rate per z-bin:", measured_rate / true_rate)
         print("Noiseless-truth inversion Phi:", Phi_true)
         print("Recovered / truth:", Phi / Phi_true)
@@ -516,7 +521,8 @@ def binned_dtd_plot(df, realization_row=2, error_col="stat_error"):
         pulls = []
         for r in range(len(all_results)):
             Phi_r, cov_r = recover_dtd_weighted(all_results[r], all_errors[r], A, nonnegative=True)
-            Phi_true_r, _ = recover_dtd_weighted(true_rate, all_errors[r], A, nonnegative=True)
+            Phi_true_r, _ = recover_dtd_weighted(true_rate, all_errors[r], A, nonnegative=True,
+                                                 R_err_peryr=all_results[r])
             pulls.append((Phi_r - Phi_true_r) / np.sqrt(np.diag(cov_r)))
         pulls = np.array(pulls)
         print("Pulls per realization (rows) per delay bin (cols):\n", np.round(pulls, 2))
@@ -605,7 +611,7 @@ def realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=
     ratio, ratio_err = np.zeros((n15, n_dtd)), np.zeros((n15, n_dtd))
     for r in range(n15):
         Phi_r, cov_r = recover_dtd_weighted(rates[r], errors[r], A, nonnegative=True)
-        Phi_true_r, _ = recover_dtd_weighted(true_rate, errors[r], A, nonnegative=True)
+        Phi_true_r, _ = recover_dtd_weighted(true_rate, errors[r], A, nonnegative=True, R_err_peryr=rates[r])
         ratio[r] = Phi_r / Phi_true_r
         ratio_err[r] = np.sqrt(np.diag(cov_r)) / Phi_true_r
     print("Binned DTD / noiseless truth, rows in file order", [labels15[i] for i in order], ":\n",
@@ -638,7 +644,362 @@ def realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=
     return outpath
 
 
-def recover_dtd_weighted(R_sn_peryr, sigma_R_peryr, A, nonnegative=True):
+def _combined_rows(df):
+    """The combined_dataset_N rows of a sauron output, sorted by N (= realization index in the config)."""
+    df = df[df["survey"].str.startswith("combined")].copy()
+    df["realization"] = df["survey"].str.extract(r"_(\d+)$")[0].astype(int)
+    return df.sort_values("realization").reset_index(drop=True)
+
+
+def des_sdss_realizations_plot(df_param, df_binned, config_path=SDSS_PLUS_DES_COVERAGE_BINNED_CONFIG,
+                               alpha_true=2.27e-5, beta_true=1.7, tau_edges_Gyr=(0.04, 0.42, 2.4, 14),
+                               error_col="stat_error", dtd_weighting="model", out_suffix=""):
+    """realizations_plot's layout for the DES+SDSS coverage realizations.
+    dtd_weighting: recover_dtd_weighted's weighting ("model" or "data") for both inversions.
+
+    Left: combined power-law fit (alpha, beta) per realization. Right: binned DTD recovered from the combined
+    binned rate (DES bins then SDSS bins, each survey's rows of A stacked), divided by the noiseless-truth
+    inversion of the simulated rate alpha_true (1+z)^beta_true with the same A and weights. A power law has
+    no exact binned DTD, so that inversion is the reference. Points are coloured by their fitted beta and,
+    in the right panel, sorted by beta within each delay bin, to show whether the same realizations drive
+    the bias in both.
+    """
+    LaurenNicePlots()
+    tau_edges_Gyr = np.asarray(tau_edges_Gyr)
+    par, binned = _combined_rows(df_param), _combined_rows(df_binned)
+    if not np.array_equal(par["realization"], binned["realization"]):
+        raise ValueError("parametric and binned outputs have different realizations")
+
+    # SN z-bins: one block per survey, in config order (as runner.py concatenates them for "combined")
+    cfg = yaml.safe_load(open(config_path))
+    surveys = [s for s in cfg if s != "FIT_OPTIONS"]
+    survey_edges = []
+    for s in surveys:
+        fo = cfg[s]["FIT_OPTIONS"]
+        survey_edges.append(np.linspace(fo["MIN_Z"], fo["MAX_Z"], fo["Z_BINS"] + 1))
+    n_bins = [len(e) - 1 for e in survey_edges]
+    n_z = sum(n_bins)
+    if f"param_{n_z - 1}" not in binned.columns or f"param_{n_z}" in binned.columns:
+        raise ValueError(f"{config_path} gives {n_z} z-bins, which doesn't match the binned output")
+    rates = binned[[f"param_{i}" for i in range(n_z)]].to_numpy()
+    errors = binned[[f"param_{i}_{error_col}" for i in range(n_z)]].to_numpy()
+    # Check the block order against the single-survey rows (their binned rates are the same numbers)
+    start = 0
+    for s, n in zip(surveys, n_bins):
+        single = df_binned[df_binned["survey"] == f"{s}_dataset_1"]
+        if len(single) and not np.allclose(single[[f"param_{i}" for i in range(n)]].to_numpy()[0],
+                                           rates[0, start:start + n], rtol=1e-3):
+            raise ValueError(f"combined params {start}-{start + n - 1} don't match {s}: "
+                             "survey order assumption is wrong")
+        start += n
+
+    z_csfr_edges = np.linspace(0.001, 4.0, 400)  # same grid as binned_dtd_plot
+    psi = csfr_double_power_law_uncorrected(0.5 * (z_csfr_edges[:-1] + z_csfr_edges[1:]))
+    A = np.vstack([build_response_matrix(e, z_csfr_edges, psi, tau_edges_Gyr)[0] for e in survey_edges])
+    z_centers = np.concatenate([0.5 * (e[1:] + e[:-1]) for e in survey_edges])
+    true_rate = alpha_true * (1 + z_centers) ** beta_true
+
+    n_real, n_dtd = len(binned), len(tau_edges_Gyr) - 1
+    ratio, ratio_err = np.zeros((n_real, n_dtd)), np.zeros((n_real, n_dtd))
+    for r in range(n_real):
+        Phi_r, cov_r = recover_dtd_weighted(rates[r], errors[r], A, nonnegative=True, weighting=dtd_weighting)
+        Phi_true_r, _ = recover_dtd_weighted(true_rate, errors[r], A, nonnegative=True, R_err_peryr=rates[r],
+                                             weighting=dtd_weighting)
+        ratio[r] = Phi_r / Phi_true_r
+        ratio_err[r] = np.sqrt(np.diag(cov_r)) / Phi_true_r
+
+    alpha, beta = par["alpha"].to_numpy(), par["beta"].to_numpy()
+    pulls = (ratio - 1) / ratio_err
+    print("Measured / true rate, mean over realizations:", np.round(rates.mean(0) / true_rate, 3))
+    print("alpha: mean", alpha.mean(), "+/-", alpha.std(ddof=1) / np.sqrt(n_real), " true", alpha_true)
+    print("beta:  mean", beta.mean(), "+/-", beta.std(ddof=1) / np.sqrt(n_real), " true", beta_true)
+    print("DTD / truth mean:", np.round(ratio.mean(0), 3), "+/-",
+          np.round(ratio.std(0, ddof=1) / np.sqrt(n_real), 3))
+    print("DTD pull mean:", np.round(pulls.mean(0), 2), " pull std:", np.round(pulls.std(0, ddof=1), 2))
+    print("Pearson r(beta, DTD ratio) per delay bin:",
+          np.round([np.corrcoef(beta, ratio[:, j])[0, 1] for j in range(n_dtd)], 2))
+
+    cmap = matplotlib.colors.ListedColormap(plt.cm.Blues(np.linspace(0.35, 1.0, 256)))  # skip near-white end
+    norm = matplotlib.colors.Normalize(beta.min(), beta.max())
+    colors = cmap(norm(beta))
+    mean_color, truth_color, err_color = "black", "0.45", "0.6"
+
+    fig, (axl, axr) = plt.subplots(1, 2, figsize=(9.6, 4), dpi=300, gridspec_kw={"width_ratios": [1, 1.12]})
+
+    # ---- left: combined power-law fit ----
+    a = alpha * 1e5
+    axl.scatter(beta, a, c=colors, s=18, edgecolors="white", linewidths=0.5, zorder=3,
+                label="Single realization")
+    axl.errorbar(beta.mean(), a.mean(), xerr=beta.std(ddof=1) / np.sqrt(n_real),
+                 yerr=a.std(ddof=1) / np.sqrt(n_real), fmt="D", ms=6, color=mean_color, lw=1.5, capsize=2,
+                 zorder=5, label=f"Mean of {n_real} (error of mean)")
+    # one representative single-realization error bar instead of 50 overlapping ones
+    xr = axl.get_xlim()[0] + 0.12 * np.diff(axl.get_xlim())[0]
+    yr = axl.get_ylim()[0] + 0.12 * np.diff(axl.get_ylim())[0]
+    axl.errorbar(xr, yr, xerr=np.median(par["beta_stat_error"]), yerr=np.median(par["alpha_stat_error"]) * 1e5,
+                 fmt="none", color=err_color, lw=1, capsize=2, label="Typical single-realization\nerror (stat)")
+    axl.axvline(beta_true, color=truth_color, ls="--", lw=1, label="Simulated value")
+    axl.axhline(alpha_true * 1e5, color=truth_color, ls="--", lw=1)
+    axl.set_xlabel(r"$\beta$")
+    axl.set_ylabel(r"$\alpha$ [$\times 10^{-5}$ SNe yr$^{-1}$ Mpc$^{-3}$]")
+    axl.set_title("Power-law fit, DES + SDSS\n ", fontsize=10)  # blank line: align with right title
+    axl.legend(fontsize=7, loc="upper right")
+
+    # ---- right: binned DTD / truth, realizations sorted by beta within each bin ----
+    rank = np.argsort(np.argsort(beta))
+    offsets = -0.3 + 0.6 * rank / (n_real - 1)
+    y_lo, y_hi = -0.15, 2.4  # the prompt bin is barely constrained at z < 0.9; don't let it set the scale
+    y_cap = y_hi - 0.06
+    for j in range(n_dtd):
+        on = ratio[:, j] <= y_cap
+        axr.scatter(j + offsets[on], ratio[on, j], c=colors[on], s=14, edgecolors="white", linewidths=0.4,
+                    zorder=3, label="Single realization" if j == 0 else None)
+        if (~on).any():  # off-scale realizations as triangles on the top edge
+            axr.scatter(j + offsets[~on], np.full((~on).sum(), y_cap), c=colors[~on], s=16, marker="^",
+                        edgecolors="white", linewidths=0.4, zorder=3, clip_on=False)
+            axr.annotate(f"{(~on).sum()} above", (j, y_cap), xytext=(0, -9), textcoords="offset points",
+                         ha="center", fontsize=7)
+        axr.errorbar(j + 0.42, ratio[:, j].mean(), yerr=ratio[:, j].std(ddof=1) / np.sqrt(n_real), fmt="D",
+                     ms=6, color=mean_color, lw=1.5, capsize=2, zorder=5,
+                     label=f"Mean of {n_real} (error of mean)" if j == 0 else None)
+        axr.errorbar(j - 0.42, 1, yerr=np.median(ratio_err[:, j]), fmt="none", color=err_color, lw=1, capsize=2,
+                     label="Typical single-realization\nerror (stat)" if j == 0 else None)
+    axr.axhline(1, color=truth_color, ls="--", lw=1, label="Truth (noiseless rate,\nsame A and weights)")
+    axr.set_xticks(range(n_dtd))
+    axr.set_xticklabels([f"{lo:g}–{hi:g}" for lo, hi in zip(tau_edges_Gyr[:-1], tau_edges_Gyr[1:])])
+    axr.tick_params(axis="x", which="minor", bottom=False, top=False)  # categorical axis
+    axr.set_xlim(-0.55, n_dtd - 0.45)
+    axr.set_ylim(y_lo, y_hi)
+    axr.set_xlabel("Delay-time bin (Gyr)")
+    axr.set_ylabel(r"$\Phi_{\rm recovered} / \Phi_{\rm truth}$")
+    axr.set_title("Binned DTD from binned rate, DES + SDSS\n"
+                  r"(within each bin, realizations sorted by $\beta$, low $\rightarrow$ high)", fontsize=10)
+    axr.legend(fontsize=7, loc="upper right")
+    cbar = fig.colorbar(matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axr, pad=0.02)
+    cbar.set_label(r"Fitted $\beta$ (both panels)")
+
+    fig.tight_layout()
+    outpath = pathlib.Path(__file__).parent / "generated_figures" / f"realizations_DES_SDSS_powerlaw_dtd{out_suffix}.png"
+    fig.savefig(outpath, bbox_inches="tight")
+    plt.close(fig)
+    print("saved to", outpath)
+    return outpath
+
+
+def _powerlaw_refit(z, rates, errors, weighting="data", alpha0=2.27e-5, beta0=1.7, n_iter=5, return_cov=False):
+    """Fit alpha (1+z)^beta to each realization's binned rates (rows of `rates`).
+
+    weighting="data": use the given per-bin errors. sauron's are Poisson from the observed counts
+        (sigma ~ sqrt(R_measured)), like var_data = n_data in funcs.chi2, so this mimics sauron's fit.
+    weighting="model": rescale each error to the model's rate, sigma_i * sqrt(model_i / R_i), iterated.
+        Variance from the prediction, not the data (Pearson chi2).
+    Returns (alpha, beta) arrays, plus the (n, 2, 2) fit covariances if return_cov."""
+    from scipy.optimize import curve_fit
+
+    def pl(zz, a, b):
+        return a * (1 + zz) ** b
+
+    out, covs = np.zeros((len(rates), 2)), np.zeros((len(rates), 2, 2))
+    for k, (r, e) in enumerate(zip(rates, errors)):
+        p, c = curve_fit(pl, z, r, p0=[alpha0, beta0], sigma=e, absolute_sigma=True)
+        if weighting == "model":
+            for _ in range(n_iter):
+                p, c = curve_fit(pl, z, r, p0=p, sigma=e * np.sqrt(pl(z, *p) / r), absolute_sigma=True)
+        out[k], covs[k] = p, c
+    if return_cov:
+        return out[:, 0], out[:, 1], covs
+    return out[:, 0], out[:, 1]
+
+
+def des_sdss_bias_diagnostics(df_param, df_binned, cc_counts_path, config_path=SDSS_PLUS_DES_COVERAGE_BINNED_CONFIG,
+                              alpha_true=2.27e-5, beta_true=1.7):
+    """Where does the DES+SDSS coverage bias in (alpha, beta) come from, and does CC decontamination drive it?
+
+    df_param: fig 4/6 output (power-law fits). df_binned: binned-rate run of the same config.
+    cc_counts_path: npz of per-realization true / decontaminated Ia counts from cc_decontamination_residuals
+    (keys DES_ntrue, DES_ncalc, SDSS_ntrue, SDSS_ncalc).
+
+    Perfect CC decontamination is emulated as R * n_true / n_calc: in a binned fit the rate in bin i is
+    n_calc_i over a data-independent denominator, so swapping in the true Ia count is exact (checked below).
+    """
+    LaurenNicePlots()
+    par, binned = _combined_rows(df_param), _combined_rows(df_binned)
+    cfg = yaml.safe_load(open(config_path))
+    surveys = [s for s in cfg if s != "FIT_OPTIONS"]
+    edges = {s: np.linspace(cfg[s]["FIT_OPTIONS"]["MIN_Z"], cfg[s]["FIT_OPTIONS"]["MAX_Z"],
+                            cfg[s]["FIT_OPTIONS"]["Z_BINS"] + 1) for s in surveys}
+    zc = np.concatenate([0.5 * (edges[s][1:] + edges[s][:-1]) for s in surveys])
+    survey_of_bin = np.concatenate([[s] * (len(edges[s]) - 1) for s in surveys])
+    n_z, n_real = len(zc), len(binned)
+    R = binned[[f"param_{i}" for i in range(n_z)]].to_numpy()
+    E = binned[[f"param_{i}_stat_error" for i in range(n_z)]].to_numpy()
+    true = alpha_true * (1 + zc) ** beta_true
+    beta_err, alpha_err = par["beta"].to_numpy() - beta_true, par["alpha"].to_numpy() / alpha_true - 1
+
+    cc = np.load(cc_counts_path)
+    n_true = np.hstack([cc[f"{s}_ntrue"] for s in surveys])
+    n_calc = np.hstack([cc[f"{s}_ncalc"] for s in surveys])
+    if n_true.shape != R.shape:
+        raise ValueError(f"CC counts {n_true.shape} don't match binned rates {R.shape}")
+    denom_spread = np.std(R / n_calc, axis=0) / np.mean(R / n_calc, axis=0)
+    print("Check R / n_calc is the same for every realization (max relative spread):", denom_spread.max())
+    R_perfect = R * n_true / n_calc
+    E_perfect = E * np.sqrt(n_true / n_calc)  # Poisson errors follow the counts
+    cc_err = n_calc / n_true - 1  # fractional CC decontamination error per bin and realization
+
+    # ---- fits: sauron vs refits ----
+    fits = {"sauron\n(fig. 4/6)": (par["alpha"].to_numpy(), par["beta"].to_numpy()),
+            "Refit:\ndata weights\n(as sauron)": _powerlaw_refit(zc, R, E, "data"),
+            "Refit:\nmodel weights": _powerlaw_refit(zc, R, E, "model"),
+            "Refit:\ndata weights,\nperfect CC": _powerlaw_refit(zc, R_perfect, E_perfect, "data")}
+    a_ref, b_ref = fits["Refit:\ndata weights\n(as sauron)"]
+    print("refit vs sauron: r(beta) = %.3f, r(alpha) = %.3f" % (np.corrcoef(b_ref, par["beta"])[0, 1],
+                                                              np.corrcoef(a_ref, par["alpha"])[0, 1]))
+    for name, (a, b) in fits.items():
+        print(f"{name.replace(chr(10), ' '):38s} beta {b.mean():.4f} +/- {b.std(ddof=1) / np.sqrt(n_real):.4f}   "
+              f"alpha {a.mean():.4e} +/- {a.std(ddof=1) / np.sqrt(n_real):.2e}")
+
+    offset = R / true - 1
+    r_beta = np.array([np.corrcoef(offset[:, i], beta_err)[0, 1] for i in range(n_z)])
+    r_alpha = np.array([np.corrcoef(offset[:, i], alpha_err)[0, 1] for i in range(n_z)])
+    print("bin | mean rate offset | r(offset, beta err) | r(offset, alpha err) | mean CC err | r(CC err, beta err)")
+    for i in range(n_z):
+        print(f"{survey_of_bin[i]:4s} z={zc[i]:.3f} | {offset[:, i].mean():+.3f} +/- "
+              f"{offset[:, i].std(ddof=1) / np.sqrt(n_real):.3f} | {r_beta[i]:+.2f} | {r_alpha[i]:+.2f} | "
+              f"{cc_err[:, i].mean():+.3f} | {np.corrcoef(cc_err[:, i], beta_err)[0, 1]:+.2f}")
+
+    survey_colors = {"DES": "C1", "SDSS": "navy"}
+    figdir = pathlib.Path(__file__).parent / "generated_figures"
+
+    # ================= Figure 1: where the bias comes from =================
+    fig, axes = plt.subplots(2, 2, figsize=(10, 7.5), dpi=300)
+    ax = axes[0, 0]
+    for s in surveys:
+        m = survey_of_bin == s
+        ax.errorbar(zc[m], offset[:, m].mean(0), yerr=offset[:, m].std(0, ddof=1) / np.sqrt(n_real), fmt="o", ms=4,
+                    capsize=2, color=survey_colors[s], label=s)
+    ax.axhline(0, color="0.45", ls="--", lw=1)
+    ax.set_xlabel("Redshift")
+    ax.set_ylabel(r"Mean $R_{\rm measured}/R_{\rm true} - 1$")
+    ax.set_title(f"(a) Binned rate offset, mean of {n_real} (error of mean)", fontsize=10)
+    ax.legend(fontsize=8)
+
+    ax = axes[0, 1]
+    for s in surveys:
+        m = survey_of_bin == s
+        ax.plot(zc[m], r_beta[m], "o-", ms=4, lw=1, color=survey_colors[s], label=s)
+    ax.axhline(0, color="0.45", ls="--", lw=1)
+    ax.set_xlabel("Redshift")
+    ax.set_ylabel(r"$r$(rate offset, $\beta$ error)")
+    ax.set_title(r"(b) Which bins move $\beta$ realization to realization", fontsize=10)
+    ax.legend(fontsize=8)
+
+    names = list(fits)
+    for ax, idx, true_val, scale, lab in [(axes[1, 0], 1, beta_true, 1, r"Mean $\beta$"),
+                                          (axes[1, 1], 0, alpha_true, 1e5, r"Mean $\alpha$ [$\times 10^{-5}$]")]:
+        for j, name in enumerate(names):
+            v = fits[name][idx] * scale
+            ax.errorbar(j, v.mean(), yerr=v.std(ddof=1) / np.sqrt(n_real), fmt="D", ms=6, capsize=3, lw=1.5,
+                        color="black")
+        ax.axhline(true_val * scale, color="0.45", ls="--", lw=1, label="Simulated value")
+        ax.set_xticks(range(len(names)))
+        ax.set_xticklabels(names, fontsize=8)
+        ax.tick_params(axis="x", which="minor", bottom=False, top=False)
+        ax.set_xlim(-0.5, len(names) - 0.5)
+        ax.set_ylabel(lab)
+        ax.legend(fontsize=8)
+    axes[1, 0].set_title(f"(c) Mean fitted $\\beta$ over {n_real} realizations", fontsize=10)
+    axes[1, 1].set_title(f"(d) Mean fitted $\\alpha$ over {n_real} realizations", fontsize=10)
+    fig.tight_layout()
+    out1 = figdir / "bias_source_DES_SDSS.png"
+    fig.savefig(out1, bbox_inches="tight")
+    plt.close(fig)
+
+    # ================= Figure 2: CC decontamination vs bias =================
+    w = 1 / np.mean(E ** 2, axis=0)  # weight bins like the fit does, on average
+    cc_mean = (cc_err * w).sum(1) / w.sum()
+    cc_rms = np.sqrt((cc_err ** 2 * w).sum(1) / w.sum())
+    b_perfect = fits["Refit:\ndata weights,\nperfect CC"][1]
+    d_beta_cc = b_ref - b_perfect  # beta shift caused by CC decontamination (refit, same weighting)
+
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4.3), dpi=300)
+    for ax, x, xl, ttl in [(axes[0], cc_mean * 100, "Mean CC error [%]",
+                            "(a) Net CC decontamination error\n(bins weighted as in the fit)"),
+                           (axes[1], cc_rms * 100, "RMS CC error [%]",
+                            "(b) Size of CC decontamination error\n(bins weighted as in the fit)")]:
+        ax.scatter(x, beta_err, s=16, color="navy", edgecolors="white", linewidths=0.5)
+        r = np.corrcoef(x, beta_err)[0, 1]
+        ax.text(0.03, 0.95, f"$r$ = {r:+.2f}", transform=ax.transAxes, va="top", fontsize=9)
+        ax.axhline(0, color="0.45", ls="--", lw=1)
+        ax.set_xlabel(xl)
+        ax.set_ylabel(r"$\beta - \beta_{\rm true}$ (sauron)")
+        ax.set_title(ttl, fontsize=10)
+        print(f"{ttl}: r with beta error = {r:+.2f}, with |beta error| = {np.corrcoef(x, np.abs(beta_err))[0, 1]:+.2f}")
+    ax = axes[2]
+    ax.scatter(b_perfect, b_ref, s=16, color="navy", edgecolors="white", linewidths=0.5)
+    lims = [min(b_perfect.min(), b_ref.min()) - 0.02, max(b_perfect.max(), b_ref.max()) + 0.02]
+    ax.plot(lims, lims, color="0.45", ls="--", lw=1, label="1:1")
+    ax.set_xlim(lims)
+    ax.set_ylim(lims)
+    ax.set_xlabel(r"$\beta$, perfect CC decontamination")
+    ax.set_ylabel(r"$\beta$, sauron CC decontamination")
+    ax.set_title("(c) Same realizations, with and\nwithout CC decontamination error", fontsize=10)
+    ax.text(0.03, 0.95, f"mean shift {d_beta_cc.mean():+.4f} $\\pm$ {d_beta_cc.std(ddof=1) / np.sqrt(n_real):.4f}\n"
+            f"scatter of shift {d_beta_cc.std(ddof=1):.3f}\n"
+            f"scatter of $\\beta$ {b_ref.std(ddof=1):.3f}", transform=ax.transAxes, va="top", fontsize=8)
+    ax.legend(fontsize=8, loc="lower right")
+    print("beta shift from CC decontamination: mean %.4f +/- %.4f, std %.4f; total beta std %.4f" %
+          (d_beta_cc.mean(), d_beta_cc.std(ddof=1) / np.sqrt(n_real), d_beta_cc.std(ddof=1), b_ref.std(ddof=1)))
+    fig.tight_layout()
+    out2 = figdir / "cc_decontamination_vs_bias_DES_SDSS.png"
+    fig.savefig(out2, bbox_inches="tight")
+    plt.close(fig)
+    print("saved to", out1, "and", out2)
+    return out1, out2
+
+
+def coverage_plot_refit(df_binned, config_path=SDSS_PLUS_DES_COVERAGE_BINNED_CONFIG, alpha_true=2.27e-5,
+                        beta_true=1.7):
+    """Fig 4/6's coverage plot (sauron_coverage_scatterplot) for power-law refits of the binned rates, once with
+    data-based weights (as sauron's chi2 does: the control) and once with model-based weights. Errors are the
+    refits' stat-only errors in both, so the two plots differ only in the weighting."""
+    binned = _combined_rows(df_binned)
+    cfg = yaml.safe_load(open(config_path))
+    surveys = [s for s in cfg if s != "FIT_OPTIONS"]
+    zc = np.concatenate([0.5 * (e[1:] + e[:-1]) for e in
+                         [np.linspace(cfg[s]["FIT_OPTIONS"]["MIN_Z"], cfg[s]["FIT_OPTIONS"]["MAX_Z"],
+                                      cfg[s]["FIT_OPTIONS"]["Z_BINS"] + 1) for s in surveys]])
+    R = binned[[f"param_{i}" for i in range(len(zc))]].to_numpy()
+    E = binned[[f"param_{i}_stat_error" for i in range(len(zc))]].to_numpy()
+    figdir = pathlib.Path(__file__).parent / "generated_figures"
+    outpaths = {}
+    for weighting in ["data", "model"]:
+        a, b, cov = _powerlaw_refit(zc, R, E, weighting, alpha0=alpha_true, beta0=beta_true, return_cov=True)
+        res = pd.DataFrame({"alpha": a, "beta": b, "alpha_error": np.sqrt(cov[:, 0, 0]),
+                            "beta_error": np.sqrt(cov[:, 1, 1]), "cov_alpha_beta": cov[:, 0, 1]})
+        res.to_csv(OUTPUT_DIR / f"des_sdss_powerlaw_refit_{weighting}_weights.csv", index=False)
+        print(f"==== {weighting}-based weights: unweighted mean alpha {a.mean():.4e}, beta {b.mean():.4f}")
+        outpaths[weighting] = figdir / f"test_coverage_scatter_SDSS_plus_DES_refit_{weighting}_weights.png"
+        sauron_coverage_scatterplot(res, outpath=outpaths[weighting])
+        plt.close("all")
+    print("saved to", outpaths)
+    return outpaths
+
+
+def _whitened_solve(R_perGyr, sigma_perGyr, A, nonnegative):
+    """Weighted least squares by whitening: divide each row of A and R by sigma_i, then (nn)ls."""
+    A_w = A / sigma_perGyr[:, None]
+    R_w = R_perGyr / sigma_perGyr
+    if nonnegative:
+        Phi, _ = nnls(A_w, R_w)
+    else:
+        Phi, *_ = np.linalg.lstsq(A_w, R_w, rcond=None)
+    # analytic covariance: (A_w^T A_w)^-1  (equivalent to (A^T C^-1 A)^-1)
+    return Phi, np.linalg.inv(A_w.T @ A_w)
+
+
+def recover_dtd_weighted(R_sn_peryr, sigma_R_peryr, A, nonnegative=True, weighting="model", R_err_peryr=None,
+                         max_iter=50, rtol=1e-6, model_floor=0.01):
     """ Same as recover_dtd, but downweights noisy SN rate bins using their
     reported uncertainty sigma_R_peryr (same units as R_sn_peryr).
 
@@ -648,33 +1009,45 @@ def recover_dtd_weighted(R_sn_peryr, sigma_R_peryr, A, nonnegative=True):
     also the correct way to feed uncertainty into nnls, since nnls has
     no native `sigma=` argument.
 
+    weighting="data": use sigma_R_peryr as given. sauron's binned errors are Poisson in the OBSERVED counts
+        (sigma ~ sqrt(R_measured)), so this up-weights bins that fluctuated low (the same Neyman bias that
+        was removed from sauron's chi2).
+    weighting="model" (default): iteratively reweighted least squares. Rescale each error to the rate the
+        current DTD predicts, sigma_i * sqrt(model_i / R_err_i), re-solve, repeat until Phi stops changing.
+        This matches sauron's chi2 (variance from the model, frozen per solve) and converges to the Poisson
+        maximum-likelihood DTD.
+    R_err_peryr: the rate sigma_R_peryr was computed from (default R_sn_peryr). Pass the measured rate when
+        inverting a different rate (e.g. the noiseless truth) with a realization's errors, so the errors are
+        rescaled from the right starting point.
+    model_floor: the model rate used for the weights is clipped below at this fraction of R_err, so a bin the
+        DTD predicts ~0 in can't get an infinite weight.
+
     Returns
     -------
     Phi        : recovered DTD, SNe/Msun/Gyr
-    cov_analytic : (n_dtd, n_dtd) covariance matrix, valid ONLY for the
+    cov_analytic : (n_dtd, n_dtd) covariance matrix (with the final weights), valid ONLY for the
                    unconstrained (nonnegative=False) solution, or for the
                    nonnegative solution if you've separately confirmed no
                    bin is sitting at the Phi_j = 0 boundary.
     """
-    R_perGyr = R_sn_peryr * 1e9
-    sigma_perGyr = sigma_R_peryr * 1e9
+    if weighting not in ("data", "model"):
+        raise ValueError(f"weighting must be 'data' or 'model', not {weighting!r}")
+    R_perGyr = np.asarray(R_sn_peryr) * 1e9
+    sigma0_perGyr = np.asarray(sigma_R_peryr) * 1e9
+    R_err_perGyr = R_perGyr if R_err_peryr is None else np.asarray(R_err_peryr) * 1e9
 
-    # plt.errorbar(np.linspace(0,1,len(R_perGyr)), R_perGyr, yerr=sigma_perGyr, fmt='o')
-    # plt.savefig("R_perGyr_vs_sigma_perGyr.png")
-    # plt.close()
-
-    # whiten: divide each equation by its uncertainty
-    A_w = A / sigma_perGyr[:, None]
-    R_w = R_perGyr / sigma_perGyr
-
-    if nonnegative:
-        Phi, resid = nnls(A_w, R_w)
-    else:
-        Phi, *_ = np.linalg.lstsq(A_w, R_w, rcond=None)
-    print("Phi:", Phi)
-    # analytic covariance: (A_w^T A_w)^-1  (equivalent to (A^T C^-1 A)^-1)
-    cov_analytic = np.linalg.inv(A_w.T @ A_w)
-
+    Phi, cov_analytic = _whitened_solve(R_perGyr, sigma0_perGyr, A, nonnegative)
+    if weighting == "model":
+        for _ in range(max_iter):
+            model = np.clip(A @ Phi, model_floor * R_err_perGyr, None)
+            sigma = sigma0_perGyr * np.sqrt(model / R_err_perGyr)
+            Phi_new, cov_analytic = _whitened_solve(R_perGyr, sigma, A, nonnegative)
+            done = np.allclose(Phi_new, Phi, rtol=rtol, atol=rtol * np.max(np.abs(Phi_new)))
+            Phi = Phi_new
+            if done:
+                break
+        else:
+            logging.warning(f"recover_dtd_weighted: model weighting did not converge in {max_iter} iterations")
     return Phi, cov_analytic
 
 
@@ -802,14 +1175,16 @@ def fig_3_point_5(prob_thresh=0.5, config_path=SDSS_PLUS_DES_RATE_CONFIG, tag=""
     print(f"Saved {outname}")
 
 
-def cc_decontamination_residuals(config_path, survey, prob_thresh=0.5, apply_cuts=True):
+def cc_decontamination_residuals(config_path, survey, prob_thresh=0.5, apply_cuts=True,
+                                 return_per_realization=False):
     """Run the CC decontamination step on every simulated data-like realization of one survey, and compare the
     decontaminated counts to the true number of SNe Ia in each realization (as in test_cc_decontam).
 
     Only `survey` is loaded from the config, so each survey is handled independently. z bins come from the
     survey's FIT_OPTIONS. If apply_cuts, the config's SUBSET and CUTS are applied first, as sauron.py does.
 
-    Returns z_centers, mean_res, std_ntrue (per z bin, over realizations) and n_datasets."""
+    Returns z_centers, mean_res, std_ntrue (per z bin, over realizations) and n_datasets. With
+    return_per_realization, also returns all_ntrue and all_ncalc, each (n_datasets, n_z_bins)."""
     args = SimpleNamespace(config=config_path, cheat_cc=False, prob_thresh=prob_thresh, plot=False, debug=False)
     runner = sauron_runner(args)
     full_cfg = runner.config
@@ -852,6 +1227,8 @@ def cc_decontamination_residuals(config_path, survey, prob_thresh=0.5, apply_cut
     print(f"{survey}: {n_datasets} realizations, z_bins = {z_bins}")
     print(f"{survey}: mean residual (true - calc) per bin = {mean_res}")
     print(f"{survey}: mean pull per bin = {np.mean(pulls, axis=0)} (test tolerance {1 / np.sqrt(n_datasets):.3f})")
+    if return_per_realization:
+        return z_centers, mean_res, std_ntrue, n_datasets, all_ntrue, all_ncalc
     return z_centers, mean_res, std_ntrue, n_datasets
 
 
@@ -951,6 +1328,168 @@ def fig_15():
     binned_dtd_plot(pd.read_csv(outpath))
 
 
+def hourglass_rate_vs_z_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, error_col="stat_error",
+                             rates_file=None):
+    """SN Ia rate vs z for the Hourglass (Roman) realizations behind figs 14 and 15.
+
+    Top: each realization's binned rate (fig 15's run, stat errors) and its prompt-fraction fit (fig 14's fit
+    on every realization), with the true rate the simulation drew from (the RATE_PARAMS file in fig 14's
+    config) and the model at the true parameters. Realizations share a colour between points and curve.
+    Bottom: everything divided by the true rate, plus the mean binned rate over realizations (error of mean).
+    """
+    from dtd_functions import dtd_rate
+    LaurenNicePlots()
+    cfg = yaml.safe_load(open(HOURGLASS_PROMPT_CONFIG))["HOURGLASS"]
+    if rates_file is None:
+        rates_file = cfg["FIT_OPTIONS"]["RATE_PARAMS"]
+    z_file, r_file = np.loadtxt(rates_file, unpack=True)
+    data_glob = yaml.safe_load(open(HOURGLASS_PROMPT_BINNED_CONFIG))["HOURGLASS"]["DATA_ALL"]["PATH"]
+    labels14 = _realization_labels(data_glob, len(df14))
+    labels15 = _realization_labels(data_glob, len(df15))
+    if sorted(labels14) != sorted(labels15):
+        raise ValueError(f"fig 14 and fig 15 runs have different realizations: {labels14} vs {labels15}")
+    labels = sorted(labels15)
+    row14 = {lab: i for i, lab in enumerate(labels14)}
+    row15 = {lab: i for i, lab in enumerate(labels15)}
+
+    z_edges = _hourglass_z_edges(HOURGLASS_PROMPT_BINNED_CONFIG, df15)
+    z_c = 0.5 * (z_edges[1:] + z_edges[:-1])
+    n_z = len(z_c)
+    rates = df15[[f"param_{i}" for i in range(n_z)]].to_numpy()
+    errs = df15[[f"param_{i}_{error_col}" for i in range(n_z)]].to_numpy()
+
+    model = dtd_rate(prompt_fraction_DTD, csfr_func=csfr_double_power_law_uncorrected)
+    z_fine = np.linspace(z_edges[0], z_edges[-1], 200)
+    true_file_fine = np.interp(z_fine, z_file, r_file)
+    true_file_c = np.interp(z_c, z_file, r_file)
+    true_model_fine = model(z_fine, (eta_true, fP_true))
+
+    colors = plt.cm.tab10(np.arange(len(labels)))
+    fig, (ax, axr) = plt.subplots(2, 1, figsize=(8, 7.5), sharex=True, gridspec_kw={"height_ratios": [2, 1.3]})
+    offsets = (np.arange(len(labels)) - (len(labels) - 1) / 2) * 0.006  # small z jitter so bars don't overlap
+    print("Binned rate / true rate (file), per realization:")
+    for k, lab in enumerate(labels):
+        r15, r14 = row15[lab], row14[lab]
+        eta, fP = df14["eta_{Ia}"].iloc[r14], df14["f_P"].iloc[r14]
+        fit_fine = model(z_fine, (eta, fP))
+        ax.errorbar(z_c + offsets[k], rates[r15] * 1e5, yerr=errs[r15] * 1e5, fmt="o", ms=3, lw=0.8,
+                    color=colors[k], alpha=0.8)
+        ax.plot(z_fine, fit_fine * 1e5, color=colors[k], lw=1, alpha=0.9,
+                label=rf"{lab}: $f_P$={fP:.3f}, $\eta$={eta * 1e4:.2f}e-4")
+        axr.plot(z_c + offsets[k], rates[r15] / true_file_c, "o", ms=3, color=colors[k], alpha=0.6)
+        axr.plot(z_fine, fit_fine / true_file_fine, color=colors[k], lw=1, alpha=0.9)
+        print(f"  {lab}:", np.round(rates[r15] / true_file_c, 3))
+    ax.plot(z_fine, true_file_fine * 1e5, color="k", lw=2.2, label="True rate (simulation input file)")
+    ax.plot(z_fine, true_model_fine * 1e5, color="0.5", lw=1.5, ls="--",
+            label=rf"Model at true values ($f_P$={fP_true}, $\eta$={eta_true * 1e4:.2f}e-4)")
+
+    ratio = rates / true_file_c
+    mean_ratio = ratio.mean(0)
+    mean_err = ratio.std(0, ddof=1) / np.sqrt(len(ratio))
+    axr.errorbar(z_c, mean_ratio, yerr=mean_err, fmt="D", ms=5, color="0.25", mec="k", lw=1.5, capsize=2,
+                 zorder=5, label=f"Mean binned rate of {len(ratio)} (error of mean)")
+    axr.axhline(1, color="k", lw=1.5)
+    axr.plot(z_fine, true_model_fine / true_file_fine, color="0.5", lw=1.5, ls="--")
+    print("Mean binned / true:", np.round(mean_ratio, 3))
+    print("  pull of mean:", np.round((mean_ratio - 1) / mean_err, 1))
+    print("Model at true values / true file, at bin centres:",
+          np.round(model(z_c, (eta_true, fP_true)) / true_file_c, 4))
+
+    ax.set_ylabel(r"SN Ia rate [$10^{-5}$ yr$^{-1}$ Mpc$^{-3}$]")
+    ax.set_title("Hourglass (Roman) realizations: binned rate (fig 15 run) and prompt-fraction fit (fig 14)",
+                 fontsize=10)
+    ax.legend(fontsize=7, loc="upper left", ncol=1)
+    axr.set_ylabel("Rate / true rate")
+    axr.set_xlabel("Redshift")
+    axr.legend(fontsize=7, loc="upper right")
+    axr.set_ylim(0.85, 1.15)
+    fig.tight_layout()
+    outpath = pathlib.Path(__file__).parent / "generated_figures" / "hourglass_rate_vs_z_fig14_fig15.png"
+    fig.savefig(outpath, bbox_inches="tight", dpi=200)
+    plt.close(fig)
+    print("saved to", outpath)
+    return outpath
+
+
+HOURGLASS_CHEAT_RUNS = {  # label -> (output csv, cheat description)
+    "Nominal (photo-z, classifier)": "fig_15_nosyscov.csv",
+    "True types (--cheat_cc)": "fig_15_cheat_types.csv",
+    "True redshifts": "fig_15_cheat_truez.csv",
+    "True types + true redshifts": "fig_15_cheat_both.csv",
+}
+
+
+def hourglass_cheat_rate_plot(runs=None, error_col="stat_error"):
+    """Binned Hourglass (fig 15 config) rate / true rate vs z, for the nominal run and the cheat runs (true types,
+    true redshifts, both), to find which step makes the low-z excess. All runs without systematic covariance.
+    Top: mean over the realizations (error of the mean) for each run. Bottom: one panel per run with every
+    realization."""
+    LaurenNicePlots()
+    runs = HOURGLASS_CHEAT_RUNS if runs is None else runs
+    cfg = yaml.safe_load(open(HOURGLASS_PROMPT_CONFIG))["HOURGLASS"]
+    z_file, r_file = np.loadtxt(cfg["FIT_OPTIONS"]["RATE_PARAMS"], unpack=True)
+    colors = ["0.2", "#1f77b4", "#d62728", "#2ca02c"]
+    fig = plt.figure(figsize=(12, 8))
+    gs = fig.add_gridspec(2, len(runs), height_ratios=[1.6, 1], hspace=0.3, wspace=0.08)
+    ax = fig.add_subplot(gs[0, :])
+    offsets = (np.arange(len(runs)) - (len(runs) - 1) / 2) * 0.012
+    for k, (label, fname) in enumerate(runs.items()):
+        df = pd.read_csv(OUTPUT_DIR / fname)
+        z_edges = _hourglass_z_edges(HOURGLASS_PROMPT_BINNED_CONFIG, df)
+        z_c = 0.5 * (z_edges[1:] + z_edges[:-1])
+        n_z = len(z_c)
+        true_c = np.interp(z_c, z_file, r_file)
+        ratio = df[[f"param_{i}" for i in range(n_z)]].to_numpy() / true_c
+        rel_err = df[[f"param_{i}_{error_col}" for i in range(n_z)]].to_numpy() / true_c
+        mean, sem = ratio.mean(0), ratio.std(0, ddof=1) / np.sqrt(len(ratio))
+        ax.errorbar(z_c + offsets[k], mean, yerr=sem, fmt="o-", ms=5, lw=1.3, capsize=2, color=colors[k],
+                    label=f"{label} (mean of {len(ratio)})")
+        chi2_mean = np.sum(((mean - 1) / sem) ** 2)
+        print(f"{label}: mean ratio z<0.65: {mean[z_c < 0.65].mean():.4f}, 0.65<z<1.05: "
+              f"{mean[(z_c > 0.65) & (z_c < 1.05)].mean():.4f}, z>1.05: {mean[z_c > 1.05].mean():.4f};"
+              f" chi2(mean=1) = {chi2_mean:.1f} / {n_z}")
+        print("   ", np.round(mean, 3))
+        axs = fig.add_subplot(gs[1, k], sharey=None if k == 0 else fig.axes[1])
+        for r in range(len(ratio)):
+            axs.plot(z_c, ratio[r], "o", ms=2.5, color=colors[k], alpha=0.35)
+        axs.errorbar(z_c, mean, yerr=sem, fmt="-", lw=1.5, color=colors[k])
+        axs.fill_between(z_c, 1 - np.median(rel_err, 0), 1 + np.median(rel_err, 0), color="0.85", zorder=0,
+                         label="Typical single-realization error")
+        axs.axhline(1, color="k", lw=1)
+        axs.set_title(label, fontsize=9)
+        axs.set_ylim(0.8, 1.2)
+        axs.set_xlabel("Redshift")
+        if k == 0:
+            axs.set_ylabel("Rate / true")
+            axs.legend(fontsize=7, loc="lower left")
+        else:
+            axs.tick_params(labelleft=False)
+    noise_path = OUTPUT_DIR / "hourglass_denominator_noise.npz"  # from hourglass_generation_efficiency_decomposition.py
+    if noise_path.exists():
+        nz = np.load(noise_path)
+        ax.fill_between(nz["zc"], 1 - nz["err_den"], 1 + nz["err_den"], color="0.8", alpha=0.7, zorder=0, step="mid",
+                        label="Denominator-sim stat. noise (1$\\sigma$, shared by all realizations)")
+    ax.axhline(1, color="k", lw=1.2)
+    ax.set_ylabel("Mean binned rate / true rate")
+    ax.set_xlabel("Redshift")
+    ax.set_title("Hourglass (Roman) binned rate, fig 15 config: nominal vs cheat runs (stat errors, no sys cov)",
+                 fontsize=10)
+    ax.legend(fontsize=8, loc="upper right", ncol=2)
+    ax.set_ylim(0.9, 1.1)
+    outpath = pathlib.Path(__file__).parent / "generated_figures" / "hourglass_cheat_rate_vs_z.png"
+    fig.savefig(outpath, bbox_inches="tight", dpi=200)
+    plt.close(fig)
+    print("saved to", outpath)
+    return outpath
+
+
+def fig_14_15_rate():
+    """Rate vs z for every Hourglass realization: fig 15's binned rates, fig 14's fits, and the truth.
+    Reads the outputs of fig_15 and fig_14_15_realizations, so run those first."""
+    hourglass_rate_vs_z_plot(pd.read_csv(OUTPUT_DIR / "fig_14_15_realizations.csv"),
+                             pd.read_csv(OUTPUT_DIR / "fig_15.csv"))
+
+
 def fig_14_15_realizations():
     """fig 14's fit rerun on every realization, shown next to fig 15's per-realization binned DTD.
     Reads fig 15's output, so run fig_15 first."""
@@ -958,17 +1497,26 @@ def fig_14_15_realizations():
     realizations_plot(pd.read_csv(outpath), pd.read_csv(OUTPUT_DIR / "fig_15.csv"))
 
 
+def fig_4_6_dtd_realizations():
+    """The 50 DES+SDSS coverage realizations: fig 4/6's power-law (alpha, beta) next to the binned DTD
+    recovered from a binned-rate run of the same config. Reads fig 4/6's output, so run fig_4_and_6 first."""
+    outpath = run_a_cmd(SDSS_PLUS_DES_COVERAGE_BINNED_CONFIG, [])
+    des_sdss_realizations_plot(pd.read_csv(OUTPUT_DIR / "fig_4_and_6.csv"), pd.read_csv(outpath))
+
+
 # Spectroscopic TYPE codes in the data FITRES files.
+#   Non-Ia = every spectroscopically confirmed non-Ia transient (CC, SLSN, AGN, TDE, ...), not split by subtype.
 #   SDSS: Sako+18 Table 3 (SNDATA_ROOT/lcmerge/SDSS_allCandidates+BOSS/*.README).
-#         Ia = SNIa (118, 120); CC = SNIb (111, 115), SNIc (112), SNII (113, 117).
-#         Photometric types (101-106), SNIa? (119), SLSN (114), AGN (110), Variable (5), Unknown (0) are excluded.
+#         Ia = SNIa (118, 120); non-Ia = AGN (110), SNIb (111, 115), SNIc (112), SNII (113, 117), SLSN (114).
+#         Photometric types (101-106), SNIa? (119), Variable (5, not spec-typed) and Unknown (0) are excluded.
 #   DES:  SNTYPE key (SNDATA_ROOT/lcmerge/DES-SN5YR/DES-SN5YR_DES/*.README).
-#         Ia = SNIa (1); CC = SNIIb (23), SNII (29), SNIb (32), SNIc (33), SNIbc (39).
-#         Uncertain "?" types (1xx), SNIa-pec (4), SNI (5), SLSN, AGN, TDE, M-star and NO_TYPE (0) are excluded.
+#         Ia = SNIa (1); non-Ia = SNIIb (23), SNII (29), SNIb (32), SNIc (33), SNIbc (39), SLSN-I (41),
+#         SLSN-II (66), AGN (80), TDE (81), M-Star (82).
+#         Uncertain "?" types (1xx), SNIa-pec (4), SNI (5, Ia vs Ibc ambiguous) and NO_TYPE (0) are excluded.
 SPEC_TYPE_COL = "TYPE"
 SPEC_TYPES = {
-    "SDSS": {"IA": [118, 120], "CC": [111, 112, 113, 115, 117]},
-    "DES": {"IA": [1], "CC": [23, 29, 32, 33, 39]},
+    "SDSS": {"IA": [118, 120], "NONIA": [110, 111, 112, 113, 114, 115, 117]},
+    "DES": {"IA": [1], "NONIA": [23, 29, 32, 33, 39, 41, 66, 80, 81, 82]},
 }
 
 
@@ -984,7 +1532,7 @@ def _masked_z_counts(dataset, mask, z_bins, prob_thresh=None):
 
 
 def spec_confirmed_decontamination(config_path, prob_thresh=0.5):
-    """Run only the spectroscopically confirmed (Ia + CC) data through sauron's cuts and CC decontamination step.
+    """Run only the spectroscopically confirmed (Ia + non-Ia) data through sauron's cuts and non-Ia decontamination step.
 
     Returns {survey: dict of per-z-bin arrays} with the true spec-Ia counts and the sauron-predicted Ia counts
     (CUTS, then SCONE cut, then the sim bias correction in calculate_CC_contamination)."""
@@ -1006,17 +1554,17 @@ def spec_confirmed_decontamination(config_path, prob_thresh=0.5):
         if survey not in SPEC_TYPES:
             print(f"No spec types defined for {survey}, skipping.")
             continue
-        ia_vals, cc_vals = SPEC_TYPES[survey]["IA"], SPEC_TYPES[survey]["CC"]
+        ia_vals, nonia_vals = SPEC_TYPES[survey]["IA"], SPEC_TYPES[survey]["NONIA"]
         index = 1  # Real data has a single DATA_ALL file.
         data_key = f"{survey}_DATA_ALL_{index}"
         data = runner.datasets[data_key]
         if data.spec_type_col is None:
             raise ValueError(f"Spec type column '{SPEC_TYPE_COL}' was not loaded for {data_key}.")
 
-        # Keep only spec-confirmed Ia and CC, then apply the same cuts as sauron.py.
+        # Keep only spec-confirmed Ia and non-Ia, then apply the same cuts as sauron.py.
         n_before = len(data.df)
-        data.df = data.df[data.df[SPEC_TYPE_COL].isin(ia_vals + cc_vals)]
-        print(f"{survey}: kept {len(data.df)} / {n_before} data SNe with a spec Ia or CC type")
+        data.df = data.df[data.df[SPEC_TYPE_COL].isin(ia_vals + nonia_vals)]
+        print(f"{survey}: kept {len(data.df)} / {n_before} data SNe with a spec Ia or non-Ia type")
         runner.apply_cuts(survey, subset_version=True)
         runner.apply_cuts(survey)
 
@@ -1024,15 +1572,15 @@ def spec_confirmed_decontamination(config_path, prob_thresh=0.5):
         z_bins = runner.fit_args_dict["z_bins"][survey]
         is_ia = data.df[SPEC_TYPE_COL].isin(ia_vals)
 
-        # The decontamination step itself (CC cut + bias correction), exactly as sauron runs it.
+        # The decontamination step itself (SCONE cut + bias correction), exactly as sauron runs it.
         n_pred = np.asarray(runner.calculate_CC_contamination(prob_thresh, index, survey), dtype=float)
 
         # Pieces for bookkeeping.
         n_true = _masked_z_counts(data, is_ia, z_bins)
-        n_cc = _masked_z_counts(data, ~is_ia, z_bins)
+        n_nonia = _masked_z_counts(data, ~is_ia, z_bins)
         n_ia_scone = _masked_z_counts(data, is_ia, z_bins, prob_thresh)
-        n_cc_scone = _masked_z_counts(data, ~is_ia, z_bins, prob_thresh)
-        n_scone = n_ia_scone + n_cc_scone
+        n_nonia_scone = _masked_z_counts(data, ~is_ia, z_bins, prob_thresh)
+        n_scone = n_ia_scone + n_nonia_scone
         bias = runner.datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=prob_thresh) / \
             runner.datasets[f"{survey}_SIM_IA"].z_counts(z_bins)
         bias = np.nan_to_num(bias, nan=1.0, posinf=1.0, neginf=1.0)
@@ -1042,25 +1590,28 @@ def spec_confirmed_decontamination(config_path, prob_thresh=0.5):
 
         table = pd.DataFrame({
             "z_lo": z_bins[:-1], "z_hi": z_bins[1:],
-            "N_Ia_true": n_true, "N_CC_true": n_cc,
-            "N_Ia_scone": n_ia_scone, "N_CC_scone": n_cc_scone,
+            "N_Ia_true": n_true, "N_nonIa_true": n_nonia,
+            "N_Ia_scone": n_ia_scone, "N_nonIa_scone": n_nonia_scone,
             "bias_corr": bias, "N_Ia_pred": n_pred,
             "pred-true": n_pred - n_true,
         })
         print(f"\n{survey} spec-confirmed sample, PROB_SCONE > {prob_thresh}:\n"
               f"{table.to_string(index=False, float_format=lambda v: f'{v:.3f}')}")
         print(f"{survey} totals: true Ia = {n_true.sum():.0f}, predicted Ia = {n_pred.sum():.1f} "
-              f"(ratio {n_pred.sum() / n_true.sum():.3f}); CC before SCONE cut = {n_cc.sum():.0f}, "
-              f"CC passing SCONE = {n_cc_scone.sum():.0f}, Ia lost to SCONE = {(n_true - n_ia_scone).sum():.0f}\n")
+              f"(ratio {n_pred.sum() / n_true.sum():.3f}); non-Ia before SCONE cut = {n_nonia.sum():.0f}, "
+              f"non-Ia passing SCONE = {n_nonia_scone.sum():.0f}, Ia lost to SCONE = {(n_true - n_ia_scone).sum():.0f}\n")
 
-        results[survey] = dict(z_bins=z_bins, n_true=n_true, n_pred=n_pred, n_scone=n_scone, n_cc=n_cc,
-                               n_cc_scone=n_cc_scone, n_ia_scone=n_ia_scone, bias=bias, table=table)
+        results[survey] = dict(z_bins=z_bins, n_true=n_true, n_pred=n_pred, n_scone=n_scone, n_nonia=n_nonia,
+                               n_nonia_scone=n_nonia_scone, n_ia_scone=n_ia_scone, bias=bias, table=table)
     return results
 
 
-def figure_XX(prob_thresh=0.5):
+def figure_XX(prob_thresh=0.5, show_uncorrected=False):
     """Spectroscopically confirmed data only: number of true SNe Ia (from spec typing) vs. the number of SNe Ia
-    sauron predicts after the CUTS, the SCONE cut and the bias correction of the CC decontamination step."""
+    sauron predicts after the CUTS, the SCONE cut and the bias correction of the non-Ia decontamination step.
+
+    show_uncorrected: also draw the predicted Ia before the bias correction (everything passing the cuts and the
+    SCONE cut) in the count and residual panels. Saved under a separate filename so the default figure is kept."""
     results = spec_confirmed_decontamination(SDSS_PLUS_DES_RATE_CONFIG, prob_thresh=prob_thresh)
     LaurenNicePlots()
 
@@ -1076,16 +1627,20 @@ def figure_XX(prob_thresh=0.5):
 
         # Prediction as a histogram; real (spec-typed) data as points with Poisson errors.
         ax.stairs(r["n_pred"], z_bins, color="C3", lw=2, label="Predicted Ia (cuts + SCONE + bias corr.)")
+        if show_uncorrected:
+            ax.stairs(r["n_scone"], z_bins, color="C0", lw=1.5, ls="--",
+                      label="Predicted Ia, no bias corr. (cuts + SCONE)")
         ax.errorbar(z_centers - dz, r["n_true"], yerr=np.sqrt(r["n_true"]), fmt="o", ms=5, color="black",
                     label="True Ia (spec)")
-        has_cc = r["n_cc"] > 0  # skip empty CC bins so they don't clutter the zero line
-        ax.errorbar(z_centers[has_cc] + dz[has_cc], r["n_cc"][has_cc], yerr=np.sqrt(r["n_cc"][has_cc]), fmt="^",
-                    ms=5, color="C2", label="True CC (spec)")
+        has_nonia = r["n_nonia"] > 0  # skip empty non-Ia bins so they don't clutter the zero line
+        ax.errorbar(z_centers[has_nonia] + dz[has_nonia], r["n_nonia"][has_nonia],
+                    yerr=np.sqrt(r["n_nonia"][has_nonia]), fmt="^", ms=5, color="C2", label="True non-Ia (spec)")
         ax.set_ylabel("Counts")
         ax.set_title(survey)
         ax.text(0.97, 0.97,
                 f"True Ia: {r['n_true'].sum():.0f}\nPredicted Ia: {r['n_pred'].sum():.1f}\n"
-                f"CC passing SCONE: {r['n_cc_scone'].sum():.0f} / {r['n_cc'].sum():.0f}",
+                + (f"Predicted Ia, no bias corr.: {r['n_scone'].sum():.0f}\n" if show_uncorrected else "") +
+                f"Non-Ia passing SCONE: {r['n_nonia_scone'].sum():.0f} / {r['n_nonia'].sum():.0f}",
                 transform=ax.transAxes, ha="right", va="top", fontsize=9,
                 bbox=dict(boxstyle="round", facecolor="white", alpha=0.8))
 
@@ -1093,21 +1648,26 @@ def figure_XX(prob_thresh=0.5):
         with np.errstate(divide="ignore", invalid="ignore"):
             pull = (r["n_pred"] - r["n_true"]) / np.sqrt(r["n_true"])
         ax_res.plot(z_centers, pull, "s", ms=5, color="C3")
+        if show_uncorrected:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                pull_unc = (r["n_scone"] - r["n_true"]) / np.sqrt(r["n_true"])
+            ax_res.plot(z_centers, pull_unc, "D", ms=4, mfc="none", color="C0")
         ax_res.axhline(0, color="k", ls="--", lw=1)
         ax_res.set_xlabel("Redshift")
         ax_res.set_ylabel(r"(Pred $-$ True) / $\sqrt{\rm True}$")
     handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=len(labels), fontsize=9, bbox_to_anchor=(0.5, 0.95))
-    fig.suptitle("Spectroscopically confirmed SNe: true vs. predicted Ia after CC decontamination")
-    plt.tight_layout(rect=(0, 0, 1, 0.92))
+    fig.legend(handles, labels, loc="upper center", ncol=min(len(labels), 2 if show_uncorrected else 3), fontsize=9, bbox_to_anchor=(0.5, 0.95))
+    fig.suptitle("Spectroscopically confirmed SNe: true vs. predicted Ia after non-Ia decontamination")
+    plt.tight_layout(rect=(0, 0, 1, 0.89 if show_uncorrected else 0.92))
 
     generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
     os.makedirs(generated_figures_dir, exist_ok=True)
-    outname = generated_figures_dir / "spec_confirmed_CC_decontamination.png"
+    suffix = "_with_uncorrected" if show_uncorrected else ""
+    outname = generated_figures_dir / f"spec_confirmed_nonIa_decontamination{suffix}.png"
     plt.savefig(outname)
     plt.close()
     for survey in surveys:
-        results[survey]["table"].to_csv(OUTPUT_DIR / f"spec_confirmed_CC_decontamination_{survey}.csv", index=False)
+        results[survey]["table"].to_csv(OUTPUT_DIR / f"spec_confirmed_nonIa_decontamination_{survey}.csv", index=False)
     print(f"Saved {outname}")
     return results
 
@@ -1151,6 +1711,8 @@ FIGURE_FUNCTIONS = {
     "14": [fig_14],
     "15": [fig_15],
     "14_15": [fig_14_15_realizations],
+    "14_15_rate": [fig_14_15_rate],
+    "4_6_dtd": [fig_4_6_dtd_realizations],
     "XX": [figure_XX],
 }
 
@@ -1168,6 +1730,7 @@ ALL_FIG_FUNCTIONS = [
     fig_14,
     fig_15,
     fig_14_15_realizations,
+    fig_4_6_dtd_realizations,
     figure_XX,
 ]
 

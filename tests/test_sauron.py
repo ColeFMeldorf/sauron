@@ -1173,7 +1173,9 @@ save = True, outpath = pathlib.Path(__file__).parent / "test_plots/coverage_scat
 
     print("Weighted Alpha Mean:", weighted_alpha_mean)
     print("Weighted Beta Mean:", weighted_beta_mean)
-    plt.errorbar(weighted_alpha_mean, weighted_beta_mean, xerr = alpha_err, yerr = beta_err, fmt = "o", color = "k", label = "Weighted Mean", ms = 5)
+    plt.errorbar(np.mean(results[a]), np.mean(results[b]), xerr = alpha_err, yerr = beta_err, fmt = "o", color = "0.5",
+                 mec = "k", mew = 1.5, ecolor = "0.35", elinewidth = 2.5, capsize = 4, capthick = 2,
+                 label = "Mean", ms = 11, zorder = 10)
     print("Unweighted Alpha Mean:", np.mean(results[a]))
     print("Unweighted Beta Mean:", np.mean(results[b]))
 

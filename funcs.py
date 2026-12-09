@@ -19,45 +19,43 @@ def calc_var_predict(null_counts, eff_ij, f_norm, x, zJ, rate_function):
     return var_predict
 
 
-def chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, rate_function, x0, cov_sys=0, debug=False):
+def chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, rate_function, x0=None, cov_sys=0, x_ref=None,
+         debug=False):
+    """chi2 of the observed counts n_data against the model counts at parameters x.
+
+    The statistical variance of each bin is taken from the MODEL evaluated at a reference point x_ref, held fixed
+    while x varies (iteratively reweighted least squares). Re-minimizing with x_ref set to the previous best fit
+    until it stops changing (see runner._irls_minimize) converges to the Poisson maximum-likelihood solution.
+    The previous version used the observed counts (var_data = n_data, Neyman chi2), which up-weights downward
+    fluctuations and biased the power-law coverage fits (alpha low, beta high).
+
+    x_ref=None evaluates the variance at x itself (Pearson chi2); pass the best fit as x_ref for chi2 maps and
+    profile/marginal scans so they share the fit's weights. Because the covariance does not depend on x at fixed
+    x_ref, there is no log-determinant term. x0 is unused and kept for call compatibility.
+    """
     zJ = z_centers
     fJ = rate_function(zJ, x)
     Ei = np.sum(null_counts * eff_ij * f_norm * fJ, axis=0)
-    var_data = n_data
-    var_predict = calc_var_predict(null_counts, eff_ij, f_norm, x, zJ, rate_function)
-    var_predict_x0 = calc_var_predict(null_counts, eff_ij, f_norm, x0, zJ, rate_function)
 
+    x_ref = x if x_ref is None else x_ref
+    fJ_ref = rate_function(zJ, x_ref)
+    E_ref = np.sum(null_counts * eff_ij * f_norm * fJ_ref, axis=0)
+    var_data = np.clip(E_ref, 1e-3, None)  # Poisson variance of the expected counts
+    var_predict = calc_var_predict(null_counts, eff_ij, f_norm, x_ref, zJ, rate_function)
 
     cov_stat = np.diag(var_data + var_predict)
-    cov_stat_x0 = np.diag(var_data + var_predict_x0)
     if cov_sys is None:
         cov_sys = 0
     cov = cov_stat + cov_sys
-    cov_x0 = cov_stat_x0 + cov_sys
 
     inv_cov = np.linalg.pinv(cov)
     resid_vector = n_data - Ei
     chi_squared = resid_vector.T @ inv_cov @ resid_vector
 
-    # Gaussian normalization term: ln(det(Sigma(x))), using the FULL
-    # covariance matrix (including any off-diagonal cov_sys terms).
-    sign, logdet = np.linalg.slogdet(cov)
-    sign_x0, logdet_x0 = np.linalg.slogdet(cov_x0)
-    logdet = logdet - logdet_x0  # Normalize by the log determinant at x0
-    if (sign <= 0 or sign_x0 <= 0 or
-            np.min(np.linalg.eigvalsh(cov)) <= 0 or
-            np.min(np.linalg.eigvalsh(cov_x0)) <= 0):
-        logger.error(f"cov matrix is not positive definite at x={x} (sign={sign}, sign_x0={sign_x0}); "
-                      "this usually means cov_sys is being applied in a way that makes "
-                      "the total covariance singular or indefinite.")
-        raise ValueError("Non-positive-definite covariance matrix in chi2 normalization term.")
-
-    chi_squared += logdet
-
     if np.isnan(chi_squared):
         logger.error("Chi-squared is NaN. Check inputs and calculations.")
-        logger.error(f"x: {x}")
-        logger.error(f"var_predict: {var_predict}, logdet: {logdet}")
+        logger.error(f"x: {x}, x_ref: {x_ref}")
+        logger.error(f"var_data: {var_data}, var_predict: {var_predict}")
         raise ValueError("Chi-squared calculation resulted in NaN.")
 
     return chi_squared
