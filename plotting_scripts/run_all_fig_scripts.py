@@ -79,13 +79,17 @@ def run_a_cmd(config_path, files_to_get, extra_args=()):
     outpath = OUTPUT_DIR / outpath_loc
     sauron_path = pathlib.Path(__file__).parent / "../sauron.py"
     cmd = ["python", str(sauron_path), str(config_path), "-o", str(outpath), "--prob_thresh", "0.5", "--plot", *extra_args]
-    result = subprocess.run(cmd, capture_output=False, text=True)
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"Command failed with exit code {result.returncode}\n"
-            f"stdout:\n{result.stdout}\n"
-            f"stderr:\n{result.stderr}"
-        )
+    # Show sauron's output live and also save it to OUTPUT_DIR/<caller>.log; latex_results reads the
+    # cut-flow table that sauron logs from there.
+    log_path = OUTPUT_DIR / f"{caller}.log"
+    with open(log_path, "w") as log_fh:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            log_fh.write(line)
+        returncode = proc.wait()
+    if returncode != 0:
+        raise RuntimeError(f"Command failed with exit code {returncode}; full output in {log_path}")
     print(f"Successfully ran {get_function_name()}")
     for f in files_to_get:
         fetch_from_path_and_check_new(outpath / f, starttime, caller)
