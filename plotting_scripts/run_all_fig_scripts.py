@@ -13,6 +13,8 @@ import time
 from tests.test_sauron import sauron_coverage_scatterplot
 from plotting import LaurenNicePlots
 from scipy.optimize import nnls
+from scipy.linalg import solve_triangular
+from config_loader import load_config
 from runner import sauron_runner
 from types import SimpleNamespace
 sys.path.insert(0, str(pathlib.Path(__file__).parent))  # so latex_results is found however this is launched
@@ -39,10 +41,16 @@ APLUSB_CONFIG = "/home/colefmeldorf/sauron/tests/test_configs/test_config_AplusB
 # SDSS_DATALIKE_SIM = "/project2/rkessler/SURVEYS/ROMAN/USERS/cmeldorf/CFM-SDSS-JH8/5_MERGE/"\
 #     "MERGE_SDSSFIT_SDSS/output/PIP_CFM-SDSS-JH8_SDSS-0001/FITOPT000.FITRES.gz"
 HOURGLASS_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_photoz.yml"
+# fig 13's config on the CFM_HOURGLASS2_WITHSYS sims (repaired SCONE model)
+HOURGLASS_WITHSYS_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_photoz_withsys.yml"
 HOURGLASS_PROMPT_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt.yml"
 HOURGLASS_PROMPT_BINNED_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_binned.yml"
 # fig 14's config, but on every realization (DATA_ALL wildcard, as in the binned config)
 HOURGLASS_PROMPT_ALLREAL_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_allreal.yml"
+# Figs 14 and 15 since 2026-12-10: one realization of the new prompt sims (CFM_HG2_PROMPT_FAST1 v0001) with the
+# CFM_HOURGLASS2_WITHSYS denominator. fig_14_15_realizations still uses the old CFM_HG2_PROMPT configs above.
+HOURGLASS_PROMPT_FAST1_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_fast1.yml"
+HOURGLASS_PROMPT_FAST1_BINNED_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_fast1_binned.yml"
 
 
 def get_function_name():
@@ -326,31 +334,40 @@ def turnover_power_law(z, x, z_turn=1):
     return fJ
 
 
-def binned_rate_hourglass(df):
+def binned_rate_hourglass(df, z_bins=None, tag="", n_drop_high=0):
+    """n_drop_high: leave out this many of the highest-z bins (they are still fit, just not plotted)."""
     LaurenNicePlots()
 
     plt.figure(figsize=(10, 5), dpi = 200)
 
     plt.subplot(1, 2, 1)
-    z_bins = np.linspace(0.2, 2.8, 16)
+    if z_bins is None:
+        z_bins = np.linspace(0.2, 2.8, 16)
     z_centers = 0.5 * (z_bins[1:] + z_bins[:-1])
 
     all_results = np.zeros((len(df), len(z_centers)))
     for row in df.iterrows():
         rate_vals = [row[1][f"param_{i}"] for i in range(len(z_centers))]
         all_results[row[0], :] = rate_vals
+    if n_drop_high:
+        z_centers, all_results = z_centers[:-n_drop_high], all_results[:, :-n_drop_high]
+    # Paper style: visible markers (LaurenNicePlots sets lines.markersize 1), black Roman points, light-blue S20.
+    s20_color = "#348ABD"
+    point_style = dict(fmt="o", ms=5, capsize=0)
 
     mean_rate = np.mean(all_results, axis=0)
-    percentiles = np.percentile(all_results, [16, 84], axis=0)
+    # 1-sigma = standard deviation across realizations (the 16-84 percentiles of only 14-20 realizations
+    # scatter by ~20% from sampling alone, which made the error bars jagged)
+    rate_std = np.std(all_results, axis=0, ddof=1)
 
     z_fine = np.linspace(z_centers[0], z_centers[-1], 100)
     plt.plot(z_fine, turnover_power_law(z_fine, [2.27e-5, 1.7, 7.5e-5, -0.1]), label = "Simulated Rate", color = "gray", ls = "--")
 
-    unc_high = percentiles[1] - mean_rate
-    unc_low = mean_rate - percentiles[0]
-    plt.errorbar(z_centers, mean_rate, yerr=[unc_low, unc_high], fmt="o", color="black", label="Roman Forecast")
+    unc_high = unc_low = rate_std
+    plt.errorbar(z_centers, mean_rate, yerr=[unc_low, unc_high], color="black", label="Roman Forecast", **point_style)
     plt.xlabel("Redshift")
     plt.ylabel("Volumetric Rate (SNe yr$^{-1}$ Mpc$^{-3}$)")
+    plt.ticklabel_format(axis="y", style="sci", scilimits=(-5, -5))  # "1e-5" offset label, as in the paper
 
     # Redshift values and symmetric errors
     redshift = np.array([0.07, 0.19, 0.33, 0.44, 0.61, 0.81, 1.05, 1.73])
@@ -364,23 +381,26 @@ def binned_rate_hourglass(df):
     # plt.errorbar expects asymmetric errors as shape (2, N): [lower, upper]
     R_Ia_err = np.array([R_Ia_err_lo, R_Ia_err_hi])
 
-    plt.errorbar(redshift, R_Ia, xerr=redshift_err, yerr=R_Ia_err, fmt="o", label = "S20 Data Compendium")
+    plt.errorbar(redshift, R_Ia, xerr=redshift_err, yerr=R_Ia_err, color=s20_color, label="S20 Data Compendium",
+                 **point_style)
     plt.legend(loc="lower right")
     ########################################################################
 
     plt.subplot(1, 2, 2)
     plt.grid(True)
-    plt.errorbar(redshift, (R_Ia_err_hi + R_Ia_err_lo)/2, xerr=redshift_err, fmt="o", label="S20 Data Compendium")
+    plt.errorbar(redshift, (R_Ia_err_hi + R_Ia_err_lo)/2, xerr=redshift_err, color=s20_color,
+                 label="S20 Data Compendium", **point_style)
     mean_err = (unc_high + unc_low) / 2
-    plt.errorbar(z_centers, mean_err, xerr  = np.diff(z_centers)[0]/2, fmt="o", color="black", label="Roman Forecast")
+    plt.errorbar(z_centers, mean_err, xerr=np.diff(z_centers)[0]/2, color="black", label="Roman Forecast", **point_style)
     plt.ylabel(r"1$\sigma$ Uncertainty in Rate (SNe yr$^{-1}$ Mpc$^{-3}$)")
     plt.xlabel("Redshift")
     plt.legend()
     plt.ylim(0, 1.5e-5)
+    plt.ticklabel_format(axis="y", style="sci", scilimits=(-5, -5))
     plt.suptitle("Roman Forecast vs. S20 Data Compendium ", fontsize = 16)
     plt.tight_layout()
     generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
-    plt.savefig(generated_figures_dir / "roman_forecast_vs_s20_data_compendium.png")
+    plt.savefig(generated_figures_dir / f"roman_forecast_vs_s20_data_compendium{tag}.png")
 
 
 from dtd_functions import (csfr_double_power_law_uncorrected, build_response_matrix, recover_dtd,
@@ -413,8 +433,9 @@ def _hourglass_z_edges(config_path, df):
     """SN redshift-bin edges for a sauron HOURGLASS binned-rate output, rebuilt from its config.
 
     Don't read plots/z_bin_edges_HOURGLASS.npy for this: every sauron run overwrites it, so it holds the
-    bins of whichever HOURGLASS config ran last (e.g. fig 14's 18 bins, not fig 15's 24)."""
-    fit_opts = yaml.safe_load(open(config_path))["HOURGLASS"]["FIT_OPTIONS"]
+    bins of whichever HOURGLASS config ran last (e.g. fig 14's 18 bins, not fig 15's 16).
+    load_config resolves PARENT_CONFIG, so options inherited from a parent are found."""
+    fit_opts = load_config(config_path)["HOURGLASS"]["FIT_OPTIONS"]
     edges = np.linspace(fit_opts["MIN_Z"], fit_opts["MAX_Z"], fit_opts["Z_BINS"] + 1)
     n_cols = len([c for c in df.columns if re.fullmatch(r"param_\d+", c)])
     if n_cols != len(edges) - 1:
@@ -422,18 +443,31 @@ def _hourglass_z_edges(config_path, df):
     return edges
 
 
-def binned_dtd_plot(df, realization_row=2, error_col="stat_error"):
-    """Invert ONE realization's binned rate into a binned DTD, weighted by that realization's own reported
-    per-bin errors (param_i_<error_col>), i.e. exactly what a single real survey would have.
+def _binned_rate_covariance(row, n_bins):
+    """sauron's total covariance of a binned-rate fit, from one output-CSV row: param_i_error on the diagonal and
+    cov_param_i_param_j off it (both from sauron's final_counts["covariance"], the fit including cov_sys).
+    sauron writes no stat-only off-diagonal terms, so a stat-only matrix can't be rebuilt from the CSV; mixing
+    param_i_stat_error with these off-diagonals would be inconsistent. Since the eff_ij fix (rate applied at true z,
+    2026-12-10) neighbouring bins are strongly anti-correlated at high z, so the inversion needs the off-diagonal
+    terms, not just the errors."""
+    cov = np.diag(np.array([row[f"param_{i}_error"] for i in range(n_bins)], dtype=float) ** 2)
+    for i in range(n_bins):
+        for j in range(i + 1, n_bins):
+            cov[i, j] = cov[j, i] = row[f"cov_param_{i}_param_{j}"]
+    return cov
 
-    realization_row: row of the sauron output CSV. sauron expands the DATA_ALL wildcard with an unsorted
-    glob.glob (runner.py), so rows follow filesystem order, not file number. For fig 15's
-    CFM_HG2_PROMPT_TRANSIENTS_PHOTZ_-00* files the order was 0006, 0007, 0004, 0001, 0003, 0005, 0002,
-    so row 2 = realization 0004, the same one fig 14 uses.
+
+def binned_dtd_plot(df, config_path=HOURGLASS_PROMPT_FAST1_BINNED_CONFIG, realization_row=0, error_col="error"):
+    """Invert ONE realization's binned rate into a binned DTD, weighted by that realization's own reported
+    covariance (sauron's total covariance, see _binned_rate_covariance), i.e. exactly what a single real survey
+    would have. error_col only sets which per-bin errors are compared with the scatter across realizations.
+
+    realization_row: row of the sauron output CSV. The fast1 config has one realization, so row 0. (With a DATA_ALL
+    wildcard, sauron's unsorted glob.glob puts rows in filesystem order, not file number: for the old
+    CFM_HG2_PROMPT_TRANSIENTS_PHOTZ_-00* files row 2 was realization 0004.)
     """
     LaurenNicePlots()
-    # z_bins = np.linspace(0.2, 2.8, 16)
-    z_sn_edges = _hourglass_z_edges(HOURGLASS_PROMPT_BINNED_CONFIG, df)
+    z_sn_edges = _hourglass_z_edges(config_path, df)
     z_centers = 0.5 * (z_sn_edges[1:] + z_sn_edges[:-1])
     print("df shape:", df.shape)
     plt.figure(figsize=(4, 4), dpi = 300)
@@ -451,11 +485,13 @@ def binned_dtd_plot(df, realization_row=2, error_col="stat_error"):
         print(all_results)
         print("all_results shape:", all_results.shape)
         all_errors = df[[f"param_{i}_{error_col}" for i in range(len(z_centers))]].to_numpy()
+        all_covs = [_binned_rate_covariance(df.iloc[r], len(z_centers)) for r in range(len(df))]
         measured_rate = all_results[realization_row]
-        sigma = all_errors[realization_row]
-        print(f"Using realization row {realization_row}, errors from param_i_{error_col}")
-        print("Reported error / scatter across realizations:",
-              np.round(sigma / np.std(all_results, axis=0, ddof=1), 2))
+        sigma = all_covs[realization_row]  # full covariance; recover_dtd_weighted also accepts 1-D errors
+        print(f"Using realization row {realization_row}, sauron's total covariance (param_i_error + cov_param_i_param_j)")
+        if len(df) > 1:
+            print("Reported error / scatter across realizations:",
+                  np.round(all_errors[realization_row] / np.std(all_results, axis=0, ddof=1), 2))
 
 
 
@@ -519,12 +555,13 @@ def binned_dtd_plot(df, realization_row=2, error_col="stat_error"):
         # noiseless truth); pulls should scatter with mean ~0 and std ~1 if the error bars are right.
         pulls = []
         for r in range(len(all_results)):
-            Phi_r, cov_r = recover_dtd_weighted(all_results[r], all_errors[r], A, nonnegative=True)
-            Phi_true_r, _ = recover_dtd_weighted(true_rate, all_errors[r], A, nonnegative=True)
+            Phi_r, cov_r = recover_dtd_weighted(all_results[r], all_covs[r], A, nonnegative=True)
+            Phi_true_r, _ = recover_dtd_weighted(true_rate, all_covs[r], A, nonnegative=True)
             pulls.append((Phi_r - Phi_true_r) / np.sqrt(np.diag(cov_r)))
         pulls = np.array(pulls)
         print("Pulls per realization (rows) per delay bin (cols):\n", np.round(pulls, 2))
-        print("Pull mean:", np.round(pulls.mean(0), 2), " pull std:", np.round(pulls.std(0, ddof=1), 2))
+        if len(pulls) > 1:
+            print("Pull mean:", np.round(pulls.mean(0), 2), " pull std:", np.round(pulls.std(0, ddof=1), 2))
 
         plt.stairs(Phi_true, tau_edges_Gyr, color=color, lw=1, ls="--",
                    label="True rate, inverted\n(same A, same weights)")
@@ -644,13 +681,14 @@ def realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=
 
 def recover_dtd_weighted(R_sn_peryr, sigma_R_peryr, A, nonnegative=True):
     """ Same as recover_dtd, but downweights noisy SN rate bins using their
-    reported uncertainty sigma_R_peryr (same units as R_sn_peryr).
+    reported uncertainty sigma_R_peryr (same units as R_sn_peryr): either 1-D
+    per-bin errors, or a 2-D covariance matrix (units of R squared).
 
     Internally this "whitens" the system: divide every row of A and the
-    corresponding entry of R by sigma_i, which turns weighted least
-    squares into ordinary least squares on the rescaled system. This is
-    also the correct way to feed uncertainty into nnls, since nnls has
-    no native `sigma=` argument.
+    corresponding entry of R by sigma_i (for a covariance C = L L^T, multiply
+    by L^-1), which turns weighted least squares into ordinary least squares
+    on the rescaled system. This is also the correct way to feed uncertainty
+    into nnls, since nnls has no native `sigma=` argument.
 
     Returns
     -------
@@ -661,15 +699,18 @@ def recover_dtd_weighted(R_sn_peryr, sigma_R_peryr, A, nonnegative=True):
                    bin is sitting at the Phi_j = 0 boundary.
     """
     R_perGyr = R_sn_peryr * 1e9
-    sigma_perGyr = sigma_R_peryr * 1e9
+    sigma_R_peryr = np.asarray(sigma_R_peryr, dtype=float)
 
-    # plt.errorbar(np.linspace(0,1,len(R_perGyr)), R_perGyr, yerr=sigma_perGyr, fmt='o')
-    # plt.savefig("R_perGyr_vs_sigma_perGyr.png")
-    # plt.close()
-
-    # whiten: divide each equation by its uncertainty
-    A_w = A / sigma_perGyr[:, None]
-    R_w = R_perGyr / sigma_perGyr
+    if sigma_R_peryr.ndim == 2:
+        # whiten with the Cholesky factor of the covariance: C = L L^T, solve L x = (A, R)
+        L = np.linalg.cholesky(sigma_R_peryr * 1e18)
+        A_w = solve_triangular(L, A, lower=True)
+        R_w = solve_triangular(L, R_perGyr, lower=True)
+    else:
+        # whiten: divide each equation by its uncertainty
+        sigma_perGyr = sigma_R_peryr * 1e9
+        A_w = A / sigma_perGyr[:, None]
+        R_w = R_perGyr / sigma_perGyr
 
     if nonnegative:
         Phi, resid = nnls(A_w, R_w)
@@ -943,23 +984,42 @@ def fig_12():
 
 def fig_13():
     outpath = run_a_cmd(HOURGLASS_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
-    binned_rate_hourglass(pd.read_csv(outpath))
+    df = pd.read_csv(outpath)
+    # z bins from the config (16 bins); the old default of binned_rate_hourglass (np.linspace(0.2, 2.8, 16), i.e.
+    # 15 bins) plotted only the first 15 rates, at the wrong redshifts. The two highest bins (z = 2.56, 2.72) are left
+    # out of the plot: since the eff_ij fix the z = 2.56 bin scatters by ~90% across realizations.
+    binned_rate_hourglass(df, z_bins=_hourglass_z_edges(HOURGLASS_CONFIG, df), n_drop_high=2)
+
+
+def fig_13_withsys():
+    """fig 13 on the CFM_HOURGLASS2_WITHSYS sims. Outputs are tagged, so fig 13's files are not overwritten."""
+    outpath = run_a_cmd(HOURGLASS_WITHSYS_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+    fit_opts = load_config(HOURGLASS_WITHSYS_CONFIG)["HOURGLASS"]["FIT_OPTIONS"]
+    z_bins = np.linspace(fit_opts["MIN_Z"], fit_opts["MAX_Z"], fit_opts["Z_BINS"] + 1)
+    binned_rate_hourglass(pd.read_csv(outpath), z_bins=z_bins, tag="_withsys", n_drop_high=2)
 
 
 def fig_14():
-    run_a_cmd(HOURGLASS_PROMPT_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+    run_a_cmd(HOURGLASS_PROMPT_FAST1_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
 
 
 def fig_15():
-    outpath = run_a_cmd(HOURGLASS_PROMPT_BINNED_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"] )
-    binned_dtd_plot(pd.read_csv(outpath))
+    outpath = run_a_cmd(HOURGLASS_PROMPT_FAST1_BINNED_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+    binned_dtd_plot(pd.read_csv(outpath), config_path=HOURGLASS_PROMPT_FAST1_BINNED_CONFIG, realization_row=0)
 
 
 def fig_14_15_realizations():
-    """fig 14's fit rerun on every realization, shown next to fig 15's per-realization binned DTD.
-    Reads fig 15's output, so run fig_15 first."""
+    """fig 14's fit rerun on every realization, shown next to the per-realization binned DTD.
+
+    Still on the OLD CFM_HG2_PROMPT sims (7 realizations, matching denominator). Since 2026-12-10 fig_15 makes
+    fig_15.csv from the one-realization fast1 config, so this runs the old binned config itself instead of
+    reading fig_15.csv. Move it to the new sims once all 20 CFM_HG2_PROMPT_WITHSYS realizations are merged."""
     outpath = run_a_cmd(HOURGLASS_PROMPT_ALLREAL_CONFIG, [])
-    realizations_plot(pd.read_csv(outpath), pd.read_csv(OUTPUT_DIR / "fig_15.csv"))
+    binned_out = OUTPUT_DIR / "fig_14_15_realizations_binned.csv"
+    cmd = ["python", str(pathlib.Path(__file__).parent / "../sauron.py"), HOURGLASS_PROMPT_BINNED_CONFIG,
+           "-o", str(binned_out), "--prob_thresh", "0.5"]
+    subprocess.run(cmd, check=True)
+    realizations_plot(pd.read_csv(outpath), pd.read_csv(binned_out))
 
 
 # Spectroscopic TYPE codes in the data FITRES files.
@@ -1152,6 +1212,7 @@ FIGURE_FUNCTIONS = {
     "11": [fig_11],
     "12": [fig_12],
     "13": [fig_13],
+    "13_withsys": [fig_13_withsys],
     "14": [fig_14],
     "15": [fig_15],
     "14_15": [fig_14_15_realizations],

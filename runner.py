@@ -20,7 +20,7 @@ from astropy.cosmology import LambdaCDM
 from config_loader import load_config
 from funcs import (power_law, turnover_power_law, calculate_covariance_matrix_term, rescale_CC_for_cov,
                    calculate_null_counts, chi2, turnover_power_law_forced_cty,
-                   non_parametric_histogram)
+                   non_parametric_histogram, binned_rate_denominator, predict_counts)
 import plotting
 from SN_dataset import SN_dataset
 
@@ -841,6 +841,11 @@ class sauron_runner:
 
     def calculate_transfer_matrix(self, survey, datasets=None, store=True):
         """Calculate the transfer matrix, epsilon_ij, for a given survey.
+
+        eff_ij[i, j] is the fraction of events generated in true-z bin i that are selected in observed-z bin j
+        (n_bins x n_bins). Selected events with a true z outside z_bins are added to the first or last true-z row,
+        i.e. they are assumed to follow the rate of the edge bin.
+
         Inputs
         ------
         survey : str
@@ -873,9 +878,20 @@ class sauron_runner:
             bad_bins = np.where(dump_counts == 0)[0]
             upper_bad_bins = bad_bins + 1
             unique_bad_bins = np.sort(np.unique(np.concatenate((bad_bins, upper_bad_bins))))
-            logging.warning("Specifically, these are the bin edges of the zero count bins:", z_bins[unique_bad_bins])
+            logging.warning(f"Specifically, these are the bin edges of the zero count bins: {z_bins[unique_bad_bins]}")
 
-        eff_ij = num/dump_counts
+        # Fold the true-z underflow and overflow rows into the edge bins, so rows line up with N_gen and the rate
+        num[1] += num[0]
+        num[-2] += num[-1]
+        num = num[1:-1]
+
+        # Normalize each row by the number generated in that true-z bin
+        dump_counts = np.asarray(dump_counts, dtype=float)[:, np.newaxis]
+        # The new axis makes it such that dump_counts is treated as a column vector
+        # i.e., we want to do num[i, j] / dump_counts[i] for each i, j. IF the new axis
+        # was not there, broadcasting would use match based on the right most
+        # dimension, and we would end up with num[i, j] / dump_counts[j], which is not what we want.
+        eff_ij = np.divide(num, dump_counts, out=np.zeros_like(num), where=dump_counts > 0)
 
         area_frac = self.fit_args_dict["area_frac"][survey]
         logging.debug(f"Applying area fraction correction for {survey}: {area_frac}")
@@ -893,7 +909,7 @@ class sauron_runner:
         return eff_ij
 
     def _null_counts(self, survey, N_gen):
-        """Null-hypothesis counts per (true z, observed z) for one survey, given the generated DUMP counts N_gen."""
+        """Null-hypothesis counts per true-z bin for one survey, given the generated DUMP counts N_gen."""
         z_bins = self.fit_args_dict["z_bins"][survey]
         z_centers = z_bins[:-1]/2 + z_bins[1:]/2
         true_rate_function = func_name_dictionary.get(self.fit_args_dict["simulated_rate_function"][survey])
@@ -970,21 +986,8 @@ class sauron_runner:
             self.results[survey] = [] if self.results.get(survey) is None else self.results[survey]
 
         logging.warning("This doesn't work for multiple surveys yet!")
-        binned_rate = n_data / (np.sum(null_counts * eff_ij * f_norms, axis=0))
-
-
-        # fJ_0 = self.rate_function(z_centers, self.x0)
-        # Ei = np.sum(null_counts * eff_ij * f_norm * fJ_0, axis=0)
-        # var_Ei = np.abs(Ei)
-        # var_Si = np.sum(null_counts * eff_ij * f_norm**2 * fJ_0**2, axis=0)
-
-        # cov_stat = np.diag(var_Ei + var_Si)
-
-        # cov = cov_stat + cov_sys
-
-        # cov_mat_in_rate = cov / (np.sum(null_counts * eff_ij * f_norms, axis=0)[:, None] *
-        #      np.sum(null_counts * eff_ij * f_norms, axis=0)[None, :])
-        # np.save(f"plots/cov_mat_in_rate_{survey}.npy", cov_mat_in_rate)
+        rate_denominator = binned_rate_denominator(null_counts, N_gen, eff_ij, f_norms)
+        binned_rate = n_data / rate_denominator
 
         np.save(f"plots/binned_rate_{survey}.npy", binned_rate)
         if "non_parametric" in self.rate_function_name:
@@ -992,19 +995,17 @@ class sauron_runner:
 
         fJ_0 = self.rate_function(z_centers, self.x0)
 
-        x0_counts = np.sum(null_counts * eff_ij * f_norms * fJ_0, axis=0)
+        x0_counts = predict_counts(null_counts, eff_ij, f_norms, fJ_0)
 
 
         # This is only an approximation of the error, this needs to be rethought
-        self.final_counts[survey]["binned_rate_84"] = (n_data + np.sqrt(n_data)) / \
-         (np.sum(null_counts * eff_ij * f_norms, axis=0))
-        self.final_counts[survey]["binned_rate_16"] = (n_data - np.sqrt(n_data)) / \
-        (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        self.final_counts[survey]["binned_rate_84"] = (n_data + np.sqrt(n_data)) / rate_denominator
+        self.final_counts[survey]["binned_rate_16"] = (n_data - np.sqrt(n_data)) / rate_denominator
         # Per-bin systematic error on the binned rate: cov_sys is in data-count space, so divide by the same
         # denominator as binned_rate. Zero when no systematics are included.
         with np.errstate(divide="ignore", invalid="ignore"):
             self.final_counts[survey]["binned_rate_sys_err"] = np.nan_to_num(
-                np.sqrt(np.clip(np.diag(cov_sys), 0, None)) / np.sum(null_counts * eff_ij * f_norms, axis=0),
+                np.sqrt(np.clip(np.diag(cov_sys), 0, None)) / rate_denominator,
                 nan=0.0, posinf=0.0, neginf=0.0)
 
         np.save(f"plots/binned_rate_{survey}.npy", binned_rate)
@@ -1174,7 +1175,7 @@ class sauron_runner:
             # plt.savefig("asymmetric_errors_demo_recent.png", dpi=150)
             # plt.close()
         fJ = self.rate_function(z_centers, fit_params)
-        Ei = np.sum(null_counts * eff_ij * f_norms * fJ, axis=0)
+        Ei = predict_counts(null_counts, eff_ij, f_norms, fJ)
 
 
 
@@ -1183,13 +1184,8 @@ class sauron_runner:
         logging.debug(f"Estimating errors on Ei...")
         n_draws = 100
         samples = np.random.multivariate_normal(fit_params, cov_x, n_draws)
-        fJ_draws = np.array([self.rate_function(z_centers, sample) for sample in samples]).T
-        null_counts_draws = null_counts[:, np.newaxis]  # for broadcasting
-        eff_ij_draws = np.repeat(eff_ij[:, :, np.newaxis], n_draws, axis=2)
-        f_norms_draws = np.atleast_1d(f_norms)
-        f_norms_draws = f_norms_draws[:, np.newaxis]  # for broadcasting
-
-        Ei_draws = np.sum(null_counts_draws * eff_ij_draws * f_norms_draws * fJ_draws, axis=0)
+        Ei_draws = np.array([predict_counts(null_counts, eff_ij, f_norms, self.rate_function(z_centers, sample))
+                             for sample in samples]).T
         Ei_err = np.std(Ei_draws, axis=1)
 
         Ei_16, Ei_84 = np.percentile(Ei_draws, [16, 84], axis=1)
@@ -1198,12 +1194,8 @@ class sauron_runner:
 #        self.final_counts[survey]["binned_rate_84"] = Ei_84  # Come back and fix this! !!!!! XXX !!! XXX
 #        self.final_counts[survey]["binned_rate_16"] = Ei_16 # This should work
 
-        #binned_rate_84 = Ei_84 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
-        #binned_rate_16 = Ei_16 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
-        binned_rate_84 = (n_data + np.sqrt(n_data)) / \
-         (np.sum(null_counts * eff_ij * f_norms, axis=0))
-        binned_rate_16 = (n_data - np.sqrt(n_data)) / \
-        (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        binned_rate_84 = (n_data + np.sqrt(n_data)) / rate_denominator
+        binned_rate_16 = (n_data - np.sqrt(n_data)) / rate_denominator
         np.save(f"plots/binned_rate_84_{survey}.npy", binned_rate_84)
         np.save(f"plots/binned_rate_16_{survey}.npy", binned_rate_16)
         Ei_50 = np.percentile(Ei_draws, 50, axis=1)
@@ -1217,8 +1209,8 @@ class sauron_runner:
         self.final_counts[survey]["predicted_counts_16"] = Ei_16
         self.final_counts[survey]["predicted_counts_84"] = Ei_84
 
-        self.final_counts[survey]["predicted_rate_16"] = Ei_16 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
-        self.final_counts[survey]["predicted_rate_84"] = Ei_84 / (np.sum(null_counts * eff_ij * f_norms, axis=0))
+        self.final_counts[survey]["predicted_rate_16"] = Ei_16 / rate_denominator
+        self.final_counts[survey]["predicted_rate_84"] = Ei_84 / rate_denominator
 
 
         self.n_data = n_data
@@ -1247,8 +1239,8 @@ class sauron_runner:
             "type": "model",
             "index": index,
             "csfr_name": getattr(self, "current_csfr", None),
-            "predicted_rate_16": Ei_16 / (np.sum(null_counts * eff_ij * f_norms, axis=0)),
-            "predicted_rate_84": Ei_84 / (np.sum(null_counts * eff_ij * f_norms, axis=0)),
+            "predicted_rate_16": Ei_16 / rate_denominator,
+            "predicted_rate_84": Ei_84 / rate_denominator,
             "z_centers": z_centers,
             "z_centers_fine": z_centers_fine,
             "predicted_rate": rate_fine,
@@ -1515,8 +1507,8 @@ class sauron_runner:
         N_gen = np.asarray(self.fit_args_dict["N_gen"][survey], dtype=float)
         eff_nom = self.fit_args_dict["eff_ij"][survey]
         # Predicted counts at the simulated rate (null_counts * f_sim = N_gen), combined with eff_ij exactly as
-        # in fit_rate/chi2 (np.sum(null_counts * eff_ij * ..., axis=0)), so the ratio matches the fit's model.
-        P_nom = np.sum(N_gen * eff_nom, axis=0)
+        # in fit_rate/chi2, so the ratio matches the fit's model. f_norm cancels in the ratio.
+        P_nom = predict_counts(N_gen, eff_nom, 1.0, 1.0)
         n_nom = np.asarray(self.calculate_CC_contamination(PROB_THRESH, index, survey), dtype=float)
 
         nominal_cuts = dict(self.config[survey].get("CUTS", None) or {})
@@ -1531,7 +1523,7 @@ class sauron_runner:
             self.apply_cuts(survey, datasets=tmp, cuts=cuts)
             n_v = np.asarray(self.calculate_CC_contamination(PROB_THRESH, index, survey, datasets=tmp), dtype=float)
             eff_v = self.calculate_transfer_matrix(survey, datasets=tmp, store=False)
-            P_v = np.sum(N_gen * eff_v, axis=0)
+            P_v = predict_counts(N_gen, eff_v, 1.0, 1.0)
 
             bad = P_v <= 0
             if np.any(bad):
@@ -1574,7 +1566,7 @@ class sauron_runner:
         -------
         dict with
             "n_data" : list of decontaminated counts per bin, one array per data realization (index 1..N)
-            "D"      : sum_j null_counts_j * eff_ij * f_norm, the per-bin denominator used for binned_rate in fit_rate
+            "D"      : the per-bin denominator used for binned_rate in fit_rate (see funcs.binned_rate_denominator)
         """
         z_bins = self.fit_args_dict["z_bins"][survey]
         survey_dict = copy.deepcopy(self.config[survey])
@@ -1614,7 +1606,8 @@ class sauron_runner:
             eff_ij = self.calculate_transfer_matrix(survey)
             n_data = [self.calculate_CC_contamination(PROB_THRESH, index, survey, datasets=self.datasets)
                       for index in range(1, n_datasets + 1)]
-            D = np.sum(self._null_counts(survey, N_gen) * eff_ij * self.fit_args_dict["f_norm"][survey], axis=0)
+            D = binned_rate_denominator(self._null_counts(survey, N_gen), N_gen, eff_ij,
+                                        self.fit_args_dict["f_norm"][survey])
         finally:
             self.datasets = saved_datasets
             self.fit_args_dict["eff_ij"][survey] = saved_eff_ij
@@ -1633,7 +1626,7 @@ class sauron_runner:
 
         Each fitopt (and the fiducial) goes through the full counts pipeline (see _fitopt_counts). The fitopt's
         counts are mapped into the fiducial efficiency frame and differenced with the fiducial:
-            delta_k = n_data_k * D_fid / D_k - n_data_fid,   D = sum_j null_counts_j * eff_ij * f_norm
+            delta_k = n_data_k * D_fid / D_k - n_data_fid,   D = funcs.binned_rate_denominator
         averaged over all data realizations. Each fitopt is an independent 1-sigma shift, so
             C = sum_k outer(delta_k, delta_k).
 
