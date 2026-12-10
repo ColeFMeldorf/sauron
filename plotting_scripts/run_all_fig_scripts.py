@@ -13,6 +13,7 @@ import time
 from tests.test_sauron import sauron_coverage_scatterplot
 from plotting import LaurenNicePlots
 from scipy.optimize import nnls
+from config_loader import load_config
 from runner import sauron_runner
 from types import SimpleNamespace
 sys.path.insert(0, str(pathlib.Path(__file__).parent))  # so latex_results is found however this is launched
@@ -39,6 +40,8 @@ APLUSB_CONFIG = "/home/colefmeldorf/sauron/tests/test_configs/test_config_AplusB
 # SDSS_DATALIKE_SIM = "/project2/rkessler/SURVEYS/ROMAN/USERS/cmeldorf/CFM-SDSS-JH8/5_MERGE/"\
 #     "MERGE_SDSSFIT_SDSS/output/PIP_CFM-SDSS-JH8_SDSS-0001/FITOPT000.FITRES.gz"
 HOURGLASS_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_photoz.yml"
+# fig 13's config on the CFM_HOURGLASS2_WITHSYS sims (repaired SCONE model)
+HOURGLASS_WITHSYS_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_photoz_withsys.yml"
 HOURGLASS_PROMPT_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt.yml"
 HOURGLASS_PROMPT_BINNED_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_binned.yml"
 # fig 14's config, but on every realization (DATA_ALL wildcard, as in the binned config)
@@ -326,13 +329,14 @@ def turnover_power_law(z, x, z_turn=1):
     return fJ
 
 
-def binned_rate_hourglass(df):
+def binned_rate_hourglass(df, z_bins=None, tag=""):
     LaurenNicePlots()
 
     plt.figure(figsize=(10, 5), dpi = 200)
 
     plt.subplot(1, 2, 1)
-    z_bins = np.linspace(0.2, 2.8, 16)
+    if z_bins is None:
+        z_bins = np.linspace(0.2, 2.8, 16)
     z_centers = 0.5 * (z_bins[1:] + z_bins[:-1])
 
     all_results = np.zeros((len(df), len(z_centers)))
@@ -380,7 +384,7 @@ def binned_rate_hourglass(df):
     plt.suptitle("Roman Forecast vs. S20 Data Compendium ", fontsize = 16)
     plt.tight_layout()
     generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
-    plt.savefig(generated_figures_dir / "roman_forecast_vs_s20_data_compendium.png")
+    plt.savefig(generated_figures_dir / f"roman_forecast_vs_s20_data_compendium{tag}.png")
 
 
 from dtd_functions import (csfr_double_power_law_uncorrected, build_response_matrix, recover_dtd,
@@ -946,6 +950,14 @@ def fig_13():
     binned_rate_hourglass(pd.read_csv(outpath))
 
 
+def fig_13_withsys():
+    """fig 13 on the CFM_HOURGLASS2_WITHSYS sims. Outputs are tagged, so fig 13's files are not overwritten."""
+    outpath = run_a_cmd(HOURGLASS_WITHSYS_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+    fit_opts = load_config(HOURGLASS_WITHSYS_CONFIG)["HOURGLASS"]["FIT_OPTIONS"]
+    z_bins = np.linspace(fit_opts["MIN_Z"], fit_opts["MAX_Z"], fit_opts["Z_BINS"] + 1)
+    binned_rate_hourglass(pd.read_csv(outpath), z_bins=z_bins, tag="_withsys")
+
+
 def fig_14():
     run_a_cmd(HOURGLASS_PROMPT_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
 
@@ -1152,6 +1164,7 @@ FIGURE_FUNCTIONS = {
     "11": [fig_11],
     "12": [fig_12],
     "13": [fig_13],
+    "13_withsys": [fig_13_withsys],
     "14": [fig_14],
     "15": [fig_15],
     "14_15": [fig_14_15_realizations],
