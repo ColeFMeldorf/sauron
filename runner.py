@@ -887,6 +887,10 @@ class sauron_runner:
 
         # Normalize each row by the number generated in that true-z bin
         dump_counts = np.asarray(dump_counts, dtype=float)[:, np.newaxis]
+        # The new axis makes it such that dump_counts is treated as a column vector
+        # i.e., we want to do num[i, j] / dump_counts[i] for each i, j. IF the new axis
+        # was not there, broadcasting would use match based on the right most
+        # dimension, and we would end up with num[i, j] / dump_counts[j], which is not what we want.
         eff_ij = np.divide(num, dump_counts, out=np.zeros_like(num), where=dump_counts > 0)
 
         area_frac = self.fit_args_dict["area_frac"][survey]
