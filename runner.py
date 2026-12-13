@@ -983,6 +983,8 @@ class sauron_runner:
             if c is None:
                 cov_sys_list[i] = np.zeros((size, size))
         cov_sys = block_diag(cov_sys_list).toarray()
+        if len(survey) > 1:
+            cov_sys += self._correlated_fitopt_cross_terms(survey)
 
         if len(survey) == 1:
             survey = survey[0]
@@ -1034,7 +1036,7 @@ class sauron_runner:
 
         if "binned" in self.rate_function_name or "non_parametric" in self.rate_function_name:
             if "binned_dtd" in self.rate_function_name:
-                self.x0 = calculate_DTD_x0_vals(self.fit_args_dict["z_bins"][survey],
+                self.x0 = calculate_DTD_x0_vals(bin_edges_list,  # per-survey edges: works for combined fits too
                                                 getattr(self, "current_csfr", None),
                                                 self.dtd_bins, binned_rate)
             scales = self.x0
@@ -1641,6 +1643,45 @@ class sauron_runner:
                 self.fit_args_dict["N_gen"].pop(survey, None)
 
         return {"n_data": [np.asarray(n, dtype=float) for n in n_data], "D": np.asarray(D, dtype=float)}
+
+    def _correlated_fitopt_cross_terms(self, surveys):
+        """Off-diagonal (between-survey) blocks of the combined systematic covariance for fitopt systematics that
+        are shared by several surveys.
+
+        Global FIT_OPTIONS: CORRELATED_SYSTEMATICS lists fitopt labels (the NAME of a path-based systematic, or a
+        FITOPT number) that are one common analysis choice across surveys, e.g. the same PRIOR_MJDSIG change in
+        every survey's light-curve fit. Each survey's own block already holds outer(delta_s, delta_s)
+        (calculate_fitopt_covariance). Adding outer(delta_s, delta_t) between surveys makes that systematic one fully
+        correlated 1-sigma shift over all bins, outer(D, D) with D the concatenated deltas. Labels not listed stay
+        independent between surveys, as before.
+
+        Returns an (n_bins_total x n_bins_total) array, zero on the diagonal blocks.
+        """
+        sizes = [len(self.fit_args_dict["z_centers"][s]) for s in surveys]
+        offsets = np.concatenate([[0], np.cumsum(sizes)])
+        cross = np.zeros((offsets[-1], offsets[-1]))
+        labels = (self.config.get("FIT_OPTIONS") or {}).get("CORRELATED_SYSTEMATICS") or []
+        labels = [labels] if isinstance(labels, (str, int)) else list(labels)
+        for label in labels:
+            # numbered fitopts are stored as ints, path-based ones by their NAME
+            keys = [label, str(label)] + ([int(label)] if str(label).isdigit() else [])
+            deltas = {}
+            for i, s in enumerate(surveys):
+                stored = self.fit_args_dict["fitopt_delta_counts"].get(s, {})
+                found = next((stored[k] for k in keys if k in stored), None)
+                if found is not None:
+                    deltas[i] = np.asarray(found, dtype=float)
+            if len(deltas) < 2:
+                logging.warning(f"CORRELATED_SYSTEMATICS: {label} is a systematic of {len(deltas)} of the surveys "
+                                f"{surveys}; nothing to correlate.")
+                continue
+            logging.info(f"CORRELATED_SYSTEMATICS: {label} fully correlated across "
+                         f"{[surveys[i] for i in sorted(deltas)]}")
+            for i in deltas:
+                for j in deltas:
+                    if i != j:
+                        cross[offsets[i]:offsets[i + 1], offsets[j]:offsets[j + 1]] += np.outer(deltas[i], deltas[j])
+        return cross
 
     def calculate_fitopt_covariance(self, survey, PROB_THRESH):
         """Systematic covariance in data counts per bin from the survey's SYSTEMATIC_FITOPTS.

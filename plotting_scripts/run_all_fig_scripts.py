@@ -14,6 +14,7 @@ from tests.test_sauron import sauron_coverage_scatterplot
 from plotting import LaurenNicePlots
 from scipy.optimize import nnls
 from scipy.linalg import solve_triangular
+from scipy import stats as scipy_stats
 from config_loader import load_config
 from runner import sauron_runner, cosmo as SAURON_COSMO
 from funcs import bin_average_nodes
@@ -52,6 +53,10 @@ HOURGLASS_PROMPT_ALLREAL_CONFIG = "/home/colefmeldorf/sauron/config_files/config
 # CFM_HOURGLASS2_WITHSYS denominator. fig_14_15_realizations still uses the old CFM_HG2_PROMPT configs above.
 HOURGLASS_PROMPT_FAST1_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_fast1.yml"
 HOURGLASS_PROMPT_FAST1_BINNED_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_fast1_binned.yml"
+# Figs 14 and 15 on all 20 CFM_HG2_PROMPT_WITHSYS realizations (fast1 configs with DATA_ALL -> the 20 merged files)
+HOURGLASS_PROMPT_WITHSYS20_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_withsys20.yml"
+HOURGLASS_PROMPT_WITHSYS20_BINNED_CONFIG = \
+    "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_withsys20_binned.yml"
 
 
 def get_function_name():
@@ -335,8 +340,10 @@ def turnover_power_law(z, x, z_turn=1):
     return fJ
 
 
-def binned_rate_hourglass(df, z_bins=None, tag="", n_drop_high=0):
-    """n_drop_high: leave out this many of the highest-z bins (they are still fit, just not plotted)."""
+def binned_rate_hourglass(df, z_bins=None, tag="", n_drop_high=0, show_predicted=False):
+    """n_drop_high: leave out this many of the highest-z bins (they are still fit, just not plotted).
+    show_predicted: in the uncertainty panel, also plot sauron's own predicted 1-sigma (param_i_stat_error), mean over
+    realizations with the min-max range as error bars, to compare with the scatter between realizations."""
     LaurenNicePlots()
 
     plt.figure(figsize=(10, 5), dpi = 200)
@@ -350,8 +357,10 @@ def binned_rate_hourglass(df, z_bins=None, tag="", n_drop_high=0):
     for row in df.iterrows():
         rate_vals = [row[1][f"param_{i}"] for i in range(len(z_centers))]
         all_results[row[0], :] = rate_vals
+    all_pred_err = df[[f"param_{i}_stat_error" for i in range(len(z_centers))]].to_numpy()
     if n_drop_high:
         z_centers, all_results = z_centers[:-n_drop_high], all_results[:, :-n_drop_high]
+        all_pred_err = all_pred_err[:, :-n_drop_high]
     # Paper style: visible markers (LaurenNicePlots sets lines.markersize 1), black Roman points, light-blue S20.
     s20_color = "#348ABD"
     point_style = dict(fmt="o", ms=5, capsize=0)
@@ -392,11 +401,30 @@ def binned_rate_hourglass(df, z_bins=None, tag="", n_drop_high=0):
     plt.errorbar(redshift, (R_Ia_err_hi + R_Ia_err_lo)/2, xerr=redshift_err, color=s20_color,
                  label="S20 Data Compendium", **point_style)
     mean_err = (unc_high + unc_low) / 2
-    plt.errorbar(z_centers, mean_err, xerr=np.diff(z_centers)[0]/2, color="black", label="Roman Forecast", **point_style)
+    if show_predicted:
+        # 68% interval on a standard deviation estimated from N realizations (chi2 with N-1 dof): about +-16% for N=20
+        n_real = len(all_results)
+        std_lo = mean_err * np.sqrt((n_real - 1) / scipy_stats.chi2.ppf(0.84, n_real - 1))
+        std_hi = mean_err * np.sqrt((n_real - 1) / scipy_stats.chi2.ppf(0.16, n_real - 1))
+        plt.errorbar(z_centers, mean_err, xerr=np.diff(z_centers)[0]/2, yerr=[mean_err - std_lo, std_hi - mean_err],
+                     color="black", label=f"Roman Forecast, Standard Deviation on {n_real} realizations", **point_style)
+    else:
+        plt.errorbar(z_centers, mean_err, xerr=np.diff(z_centers)[0]/2, color="black", label="Roman Forecast",
+                     **point_style)
+    if show_predicted:
+        pred_mean = all_pred_err.mean(axis=0)
+        pred_range = [pred_mean - all_pred_err.min(axis=0), all_pred_err.max(axis=0) - pred_mean]
+        # offset slightly in z so the marker doesn't hide the scatter point it is compared with
+        plt.errorbar(z_centers + 0.03, pred_mean, yerr=pred_range, color="maroon", label="Mean sauron predicted uncertainty and range",
+                     **point_style)
     plt.ylabel(r"1$\sigma$ Uncertainty in Rate (SNe yr$^{-1}$ Mpc$^{-3}$)")
     plt.xlabel("Redshift")
-    plt.legend()
-    plt.ylim(0, 1.5e-5)
+    if show_predicted:  # one more legend entry and taller predicted points: make room above the data
+        plt.legend(loc="upper left", fontsize=8)
+        plt.ylim(0, 2.0e-5)
+    else:
+        plt.legend()
+        plt.ylim(0, 1.5e-5)
     plt.ticklabel_format(axis="y", style="sci", scilimits=(-5, -5))
     plt.suptitle("Roman Forecast vs. S20 Data Compendium ", fontsize = 16)
     plt.tight_layout()
@@ -430,6 +458,14 @@ def SNR(t, eta_Ia, fP):
     return rate
 
 
+def _bin_averaged_true_rate(z_sn_edges, eta, fP):
+    """True prompt-fraction rate averaged over each SN z bin with sauron's weight (dV/dz / (1+z)). sauron's binned
+    rates are bin averages since the null counts were bin-integrated (2026-12-13), so the truth must be too."""
+    nodes, weights = bin_average_nodes(z_sn_edges, cosmo=SAURON_COSMO)
+    r = dtd_rate_vec(nodes.ravel(), prompt_fraction_DTD, (eta, fP), {}, csfr_func=csfr_double_power_law_uncorrected)
+    return np.sum(r.reshape(nodes.shape) * weights, axis=1)  # SNe / yr / Mpc^3
+
+
 def _hourglass_z_edges(config_path, df):
     """SN redshift-bin edges for a sauron HOURGLASS binned-rate output, rebuilt from its config.
 
@@ -456,14 +492,6 @@ def _binned_rate_covariance(row, n_bins):
         for j in range(i + 1, n_bins):
             cov[i, j] = cov[j, i] = row[f"cov_param_{i}_param_{j}"]
     return cov
-
-
-def _bin_averaged_true_rate(z_sn_edges, eta, fP):
-    """True prompt-fraction rate averaged over each SN z bin with sauron's weight (dV/dz / (1+z)). sauron's binned
-    rates are bin averages since the null counts were bin-integrated (2026-12-13), so the truth must be too."""
-    nodes, weights = bin_average_nodes(z_sn_edges, cosmo=SAURON_COSMO)
-    r = dtd_rate_vec(nodes.ravel(), prompt_fraction_DTD, (eta, fP), {}, csfr_func=csfr_double_power_law_uncorrected)
-    return np.sum(r.reshape(nodes.shape) * weights, axis=1)  # SNe / yr / Mpc^3
 
 
 def binned_dtd_plot(df, config_path=HOURGLASS_PROMPT_FAST1_BINNED_CONFIG, realization_row=0, error_col="error"):
@@ -1003,7 +1031,7 @@ def fig_13_withsys():
     outpath = run_a_cmd(HOURGLASS_WITHSYS_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
     fit_opts = load_config(HOURGLASS_WITHSYS_CONFIG)["HOURGLASS"]["FIT_OPTIONS"]
     z_bins = np.linspace(fit_opts["MIN_Z"], fit_opts["MAX_Z"], fit_opts["Z_BINS"] + 1)
-    binned_rate_hourglass(pd.read_csv(outpath), z_bins=z_bins, tag="_withsys", n_drop_high=2)
+    binned_rate_hourglass(pd.read_csv(outpath), z_bins=z_bins, tag="_withsys", n_drop_high=2, show_predicted=True)
 
 
 def fig_14():
@@ -1027,6 +1055,148 @@ def fig_14_15_realizations():
            "-o", str(binned_out), "--prob_thresh", "0.5"]
     subprocess.run(cmd, check=True)
     realizations_plot(pd.read_csv(outpath), pd.read_csv(binned_out))
+
+
+def withsys20_realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=(0.04, 0.42, 2.4, 14)):
+    """Figs 14 and 15 over the 20 CFM_HG2_PROMPT_WITHSYS realizations: bias and per-survey uncertainty.
+
+    Rows of df14/df15 are realizations 0001..0020 in order (explicit DATA_ALL list). Fig 15's DTD is inverted
+    exactly as in binned_dtd_plot: each realization weighted by its own full covariance, compared with the
+    noiseless true rate inverted with the same A and the same covariance.
+
+    Left: (fP, eta_Ia) per realization, mean +/- error of the mean, 1-sigma scatter ellipse, truth.
+    Right: recovered / truth per delay bin, with mean +/- error of the mean.
+    Writes a summary CSV (mean, bias / error of mean, scatter across realizations, median reported error,
+    pull mean and std) to OUTPUT_DIR/fig_14_15_withsys20_summary.csv."""
+    LaurenNicePlots()
+    tau_edges_Gyr = np.asarray(tau_edges_Gyr)
+    n14, n15 = len(df14), len(df15)
+    real_color, mean_color, truth_color = "navy", "black", "0.45"
+    summary = []
+
+    def _summ(name, vals, errs, truth):
+        n = len(vals)
+        mean, scatter = vals.mean(), vals.std(ddof=1)
+        eom = scatter / np.sqrt(n)
+        pulls = (vals - truth) / errs
+        summary.append(dict(quantity=name, truth=truth, mean=mean, bias=mean - truth, error_of_mean=eom,
+                            bias_over_eom=(mean - truth) / eom, scatter=scatter, median_reported_error=np.median(errs),
+                            reported_over_scatter=np.median(errs) / scatter, pull_mean=pulls.mean(),
+                            pull_std=pulls.std(ddof=1), n_realizations=n))
+
+    fig, (ax14, ax15) = plt.subplots(1, 2, figsize=(9, 4), dpi=300)
+
+    # ---- fig 14: parametric fit ----
+    fP, eta = df14["f_P"].to_numpy(), df14["eta_{Ia}"].to_numpy() * 1e4
+    fP_err, eta_err = df14["f_P_error"].to_numpy(), df14["eta_{Ia}_error"].to_numpy() * 1e4
+    _summ("f_P", fP, fP_err, fP_true)
+    _summ("eta_Ia_x1e4", eta, eta_err, eta_true * 1e4)
+    ax14.errorbar(fP, eta, xerr=fP_err, yerr=eta_err, fmt="o", ms=3, color=real_color, lw=0.7, alpha=0.6,
+                  capsize=0, label=f"Single realization ({n14})")
+    # 1-sigma scatter ellipse of the realizations (the uncertainty one survey would have)
+    cov = np.cov(fP, eta)
+    evals, evecs = np.linalg.eigh(cov)
+    t = np.linspace(0, 2 * np.pi, 200)
+    ell = evecs @ (np.sqrt(evals)[:, None] * np.array([np.cos(t), np.sin(t)]))
+    ax14.plot(fP.mean() + ell[0], eta.mean() + ell[1], color=mean_color, lw=1, ls=":",
+              label="1$\\sigma$ scatter of realizations")
+    ax14.errorbar(fP.mean(), eta.mean(), xerr=fP.std(ddof=1) / np.sqrt(n14), yerr=eta.std(ddof=1) / np.sqrt(n14),
+                  fmt="D", ms=6, color=mean_color, lw=1.5, capsize=2, zorder=5, label="Mean (error of mean)")
+    ax14.axvline(fP_true, color=truth_color, ls="--", lw=1, label="Simulated value")
+    ax14.axhline(eta_true * 1e4, color=truth_color, ls="--", lw=1)
+    ax14.set_xlabel(r"$f_P$")
+    ax14.set_ylabel(r"$\eta_{Ia}$ [$\times 10^{-4}$]")
+    ax14.set_title("Parametric fit (fig. 14)", fontsize=10)
+    ax14.legend(fontsize=6, loc="upper right")
+
+    # ---- fig 15: binned DTD inversion ----
+    z_sn_edges = _hourglass_z_edges(HOURGLASS_PROMPT_WITHSYS20_BINNED_CONFIG, df15)
+    z_centers = 0.5 * (z_sn_edges[1:] + z_sn_edges[:-1])
+    n_z, n_dtd = len(z_centers), len(tau_edges_Gyr) - 1
+    z_csfr_edges = np.linspace(0.001, 4.0, 400)  # same grid as binned_dtd_plot
+    z_csfr_center = 0.5 * (z_csfr_edges[:-1] + z_csfr_edges[1:])
+    A, _ = build_response_matrix(z_sn_edges, z_csfr_edges, csfr_double_power_law_uncorrected(z_csfr_center),
+                                 tau_edges_Gyr)
+    true_rate = _bin_averaged_true_rate(z_sn_edges, eta_true, fP_true)
+    rates = df15[[f"param_{i}" for i in range(n_z)]].to_numpy()
+    print("Binned rate / true rate, mean over realizations:", np.round((rates / true_rate).mean(0), 3))
+    print("  scatter / sqrt(N):                               ",
+          np.round((rates / true_rate).std(0, ddof=1) / np.sqrt(n15), 3))
+
+    ratio, ratio_err = np.zeros((n15, n_dtd)), np.zeros((n15, n_dtd))
+    Phi_all, Phi_err_all, Phi_true_all = (np.zeros((n15, n_dtd)) for _ in range(3))
+    for r in range(n15):
+        cov_r = _binned_rate_covariance(df15.iloc[r], n_z)
+        Phi_r, covPhi_r = recover_dtd_weighted(rates[r], cov_r, A, nonnegative=True)
+        Phi_true_r, _ = recover_dtd_weighted(true_rate, cov_r, A, nonnegative=True)
+        Phi_all[r], Phi_err_all[r], Phi_true_all[r] = Phi_r, np.sqrt(np.diag(covPhi_r)), Phi_true_r
+        ratio[r] = Phi_r / Phi_true_r
+        ratio_err[r] = Phi_err_all[r] / Phi_true_r
+    if np.any(Phi_all == 0):
+        print("WARNING: some DTD bins hit the nnls Phi=0 bound; their analytic errors are not valid:",
+              np.argwhere(Phi_all == 0).tolist())
+    for j in range(n_dtd):
+        _summ(f"Phi_ratio_{tau_edges_Gyr[j]:g}-{tau_edges_Gyr[j + 1]:g}Gyr", ratio[:, j], ratio_err[:, j], 1.0)
+
+    offsets = np.linspace(-0.3, 0.3, n15)
+    for j in range(n_dtd):
+        ax15.errorbar(j + offsets, ratio[:, j], yerr=ratio_err[:, j], fmt="o", ms=3, color=real_color, lw=0.7,
+                      alpha=0.6, capsize=0, label=f"Single realization ({n15})" if j == 0 else None)
+        sd = ratio[:, j].std(ddof=1)
+        ax15.errorbar(j + 0.45, ratio[:, j].mean(), yerr=sd / np.sqrt(n15), fmt="D", ms=6, color=mean_color,
+                      lw=1.5, capsize=2, label="Mean (error of mean)" if j == 0 else None)
+        # scatter across realizations = the fractional uncertainty a single survey would have on this bin
+        ax15.text(j, 0.98, f"$\\sigma$ = {sd:.2f}", transform=ax15.get_xaxis_transform(), fontsize=7,
+                  ha="center", va="top")
+    ax15.axhline(1, color=truth_color, ls="--", lw=1, label="Truth (noiseless rate,\nsame A and weights)")
+    ax15.set_xticks(range(n_dtd))
+    ax15.set_xticklabels([f"{lo:g}–{hi:g}" for lo, hi in zip(tau_edges_Gyr[:-1], tau_edges_Gyr[1:])])
+    ax15.tick_params(axis="x", which="minor", bottom=False, top=False)
+    ax15.set_xlim(-0.5, n_dtd - 0.4)
+    ax15.set_xlabel("Delay-time bin (Gyr)")
+    ax15.set_ylabel(r"$\Phi_{\rm recovered} / \Phi_{\rm truth}$")
+    ax15.set_title("Binned DTD from binned rate (fig. 15)", fontsize=10)
+    ax15.legend(fontsize=6, loc="lower right")
+
+    fig.tight_layout()
+    outpath = pathlib.Path(__file__).parent / "generated_figures" / "realizations_fig14_fig15_withsys20.png"
+    fig.savefig(outpath, bbox_inches="tight")
+    plt.close(fig)
+    print("saved to", outpath)
+
+    summary = pd.DataFrame(summary)
+    summary_path = OUTPUT_DIR / "fig_14_15_withsys20_summary.csv"
+    summary.to_csv(summary_path, index=False)
+    per_real = pd.DataFrame({"realization": np.arange(1, n15 + 1)})
+    for j in range(n_dtd):
+        per_real[f"Phi_{j}"], per_real[f"Phi_{j}_err"], per_real[f"Phi_true_{j}"] = \
+            Phi_all[:, j], Phi_err_all[:, j], Phi_true_all[:, j]
+    per_real.to_csv(OUTPUT_DIR / "fig_14_15_withsys20_dtd_per_realization.csv", index=False)
+    with pd.option_context("display.width", 250, "display.max_columns", 20, "display.precision", 4):
+        print(summary)
+    print("saved to", summary_path)
+    return outpath
+
+
+def fig_14_withsys20():
+    return run_a_cmd(HOURGLASS_PROMPT_WITHSYS20_CONFIG, [])
+
+
+def fig_15_withsys20():
+    return run_a_cmd(HOURGLASS_PROMPT_WITHSYS20_BINNED_CONFIG, [])
+
+
+def fig_14_15_withsys20(rerun=True):
+    """Figs 14 and 15 over all 20 CFM_HG2_PROMPT_WITHSYS realizations (bias + uncertainty check).
+    rerun=False replots from the existing OUTPUT_DIR/fig_1{4,5}_withsys20.csv without running sauron."""
+    if rerun:
+        out14, out15 = fig_14_withsys20(), fig_15_withsys20()
+    else:
+        out14, out15 = OUTPUT_DIR / "fig_14_withsys20.csv", OUTPUT_DIR / "fig_15_withsys20.csv"
+    df14, df15 = pd.read_csv(out14), pd.read_csv(out15)
+    if len(df14) != 20 or len(df15) != 20:
+        raise RuntimeError(f"Expected 20 realizations, got {len(df14)} (fig 14) and {len(df15)} (fig 15)")
+    return withsys20_realizations_plot(df14, df15)
 
 
 # Spectroscopic TYPE codes in the data FITRES files.
@@ -1223,6 +1393,7 @@ FIGURE_FUNCTIONS = {
     "14": [fig_14],
     "15": [fig_15],
     "14_15": [fig_14_15_realizations],
+    "14_15_withsys20": [fig_14_15_withsys20],
     "XX": [figure_XX],
 }
 
@@ -1240,6 +1411,7 @@ ALL_FIG_FUNCTIONS = [
     fig_14,
     fig_15,
     fig_14_15_realizations,
+    fig_14_15_withsys20,
     figure_XX,
 ]
 

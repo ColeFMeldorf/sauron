@@ -531,9 +531,13 @@ def calculate_DTD_x0_vals(z_sn_edges, csfr_func_name, tau_edges_Gyr, VSNR):
     logger.debug("tau edges size: " + str(tau_edges_Gyr.shape))
     logger.debug("z_csfr_edges size: " + str(z_csfr_edges.shape))
 
-    A, t_sn_center = build_response_matrix(
-        z_sn_edges, z_csfr_edges, psi_csfr, tau_edges_Gyr
-    )
+    # z_sn_edges is one array of edges, or (combined fit) a list of per-survey edge arrays: then stack each survey's
+    # response matrix in the same order as the concatenated rates in VSNR
+    edges_list = z_sn_edges if isinstance(z_sn_edges, (list, tuple)) and np.ndim(z_sn_edges[0]) == 1 \
+        else [z_sn_edges]
+    A = np.vstack([build_response_matrix(np.asarray(e, dtype=float), z_csfr_edges, psi_csfr, tau_edges_Gyr)[0]
+                   for e in edges_list])
+    VSNR = np.nan_to_num(np.asarray(VSNR, dtype=float))
     recovered_Phi = recover_dtd(VSNR, A, nonnegative=True)
 
     logger.debug("Recovered DTD values (SNe / Msun / Gyr): {}".format(recovered_Phi))
