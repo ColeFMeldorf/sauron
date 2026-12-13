@@ -19,13 +19,13 @@ from astropy.cosmology import LambdaCDM
 # Sauron modules
 from config_loader import load_config
 from funcs import (power_law, turnover_power_law, calculate_covariance_matrix_term, rescale_CC_for_cov,
-                   calculate_null_counts, chi2, turnover_power_law_forced_cty,
+                   calculate_null_counts, chi2, turnover_power_law_forced_cty, bin_averaged_rate,
                    non_parametric_histogram, binned_rate_denominator, predict_counts)
 import plotting
 from SN_dataset import SN_dataset
 
 from dtd_functions import (dtd_rate, power_law_DTD, binned_DTD, csfr_func_name_dictionary, precompute_AplusB, prompt_fraction_DTD,
-                          calculate_DTD_x0_vals)
+                          calculate_DTD_x0_vals, prompt_fraction_rate, binned_dtd_rate)
 
 # Logging is configured by the CLI entrypoint (sauron.py). Avoid configuring global logging on import.
 
@@ -350,6 +350,13 @@ class sauron_runner:
                 csfr=csfr_func_name_dictionary[csfr_name]
             ) for csfr_name in self.csfr_names}
             logging.debug("Precomputed AplusB function for rate fitting up here!")
+        elif self.rate_function_name == "prompt_fraction_dtd":
+            # linear in its parameters: precomputed basis integrals (dtd_functions.LinearDTDRate), ~1e4x faster
+            self.rate_functions = {csfr_name: prompt_fraction_rate(csfr_func_name_dictionary[csfr_name])
+                                   for csfr_name in self.csfr_names}
+        elif self.rate_function_name == "binned_dtd":
+            self.rate_functions = {csfr_name: binned_dtd_rate(dtd_kwargs["bins"], csfr_func_name_dictionary[csfr_name])
+                                   for csfr_name in self.csfr_names}
         else:
             self.rate_functions = {
                 csfr_name: dtd_rate(dtd_func, kwargs=dtd_kwargs, csfr_func=csfr_func_name_dictionary[csfr_name])
@@ -919,6 +926,13 @@ class sauron_runner:
                                      true_rate_function=true_rate_function,
                                      rate_params=self.fit_args_dict["rate_params"][survey])
 
+    def _fit_rate_function(self, rate_function, bin_edges_list):
+        """The rate function the fit compares with the null counts: bin-averaged (funcs.bin_averaged_rate) unless
+        the rate is non-parametric (one value per bin already)."""
+        if "non_parametric" in self.rate_function_name:
+            return rate_function
+        return bin_averaged_rate(rate_function, bin_edges_list, cosmo=cosmo)
+
     def fit_rate(self, survey, index, do_just_one=False, PROB_THRESH=0.5):
         """Actually fit the rate parameters for a given survey.
         Inputs
@@ -939,6 +953,11 @@ class sauron_runner:
             z_centers.extend(z_bins[:-1]/2 + z_bins[1:]/2)
 
         z_centers = np.array(z_centers)
+        # The null counts are N_gen / <R_sim> averaged over each true-z bin (calculate_null_counts), so the model
+        # rate they multiply must be the same bin average, not the rate at the bin centre. Non-parametric rates
+        # are per-bin values already.
+        bin_edges_list = [np.asarray(self.fit_args_dict["z_bins"][s]) for s in survey]
+        fit_rate_function = self._fit_rate_function(self.rate_function, bin_edges_list)
         # This needs to be done survey by survey because f_norm is per survey
         if len(survey) == 1:
             n_data = np.concatenate([self.fit_args_dict["n_data"][s][index] for s in survey])
@@ -972,6 +991,7 @@ class sauron_runner:
             null_counts = np.concatenate([self.fit_args_dict["null_counts"][s] for s in survey])
             survey = "combined"
         self.fit_args_dict["null_counts"][survey] = null_counts
+        self.fit_args_dict.setdefault("bin_edges_list", {})[survey] = bin_edges_list
 
         # Note this only allows for individual surveys or all, no subsets. Fix this later.
         if survey == "combined":
@@ -993,7 +1013,7 @@ class sauron_runner:
         if "non_parametric" in self.rate_function_name:
             self.x0 = binned_rate + 1e-5
 
-        fJ_0 = self.rate_function(z_centers, self.x0)
+        fJ_0 = fit_rate_function(z_centers, self.x0)
 
         x0_counts = predict_counts(null_counts, eff_ij, f_norms, fJ_0)
 
@@ -1054,7 +1074,7 @@ class sauron_runner:
                     scaled_chi2,
                     x0=x_ref / scales,
                     args=(null_counts, f_norms, z_centers, eff_ij,
-                          n_data, self.rate_function, self.x0, cov_sys_arg, x_ref),
+                          n_data, fit_rate_function, self.x0, cov_sys_arg, x_ref),
                     method=None,
                     bounds=bounds,
                 )
@@ -1077,7 +1097,7 @@ class sauron_runner:
         # This calculation of cov matrix is only valid if minimizing chi2. The weights stay frozen at the
         # converged x_ref, so this is the Poisson Fisher information.
         H = _numerical_hessian(scaled_chi2, result.x, args=(null_counts, f_norms, z_centers, eff_ij,
-                               n_data, self.rate_function, self.x0, cov_sys, x_ref))
+                               n_data, fit_rate_function, self.x0, cov_sys, x_ref))
         cov_x = 2 * np.linalg.inv(H) * scales[:, np.newaxis] * scales[np.newaxis, :]
         logging.debug(f"Standard errors: {np.sqrt(np.diag(cov_x))}")
         chi_squared = result.fun
@@ -1089,7 +1109,7 @@ class sauron_runner:
         no_sys_fit_params = no_sys_result.x * scales
         logging.debug(f"Minimize Result without sys cov: {no_sys_fit_params}")
         H_no_sys = _numerical_hessian(scaled_chi2, no_sys_result.x, args=(null_counts, f_norms, z_centers, eff_ij,
-                                      n_data, self.rate_function, self.x0, None, no_sys_x_ref))
+                                      n_data, fit_rate_function, self.x0, None, no_sys_x_ref))
         no_sys_cov_x = 2 * np.linalg.inv(H_no_sys) * scales[:, np.newaxis] * scales[np.newaxis, :]
         logging.debug(f"Standard errors without sys cov: {np.sqrt(np.diag(no_sys_cov_x))}")
         no_sys_chi_squared = no_sys_result.fun
@@ -1134,7 +1154,7 @@ class sauron_runner:
 
             grid_result = grid_marginalized_errors(chi2, grid, chi2_kwargs = {"null_counts": null_counts, "f_norm": f_norms,
                                                                 "z_centers": z_centers, "eff_ij": eff_ij,
-                                                                "n_data": n_data, "rate_function": self.rate_function,
+                                                                "n_data": n_data, "rate_function": fit_rate_function,
                                                                 "cov_sys": cov_sys, "x0": self.x0,
                                                                 "x_ref": x_ref})
 
@@ -1174,7 +1194,7 @@ class sauron_runner:
             # plt.tight_layout()
             # plt.savefig("asymmetric_errors_demo_recent.png", dpi=150)
             # plt.close()
-        fJ = self.rate_function(z_centers, fit_params)
+        fJ = fit_rate_function(z_centers, fit_params)
         Ei = predict_counts(null_counts, eff_ij, f_norms, fJ)
 
 
@@ -1184,7 +1204,7 @@ class sauron_runner:
         logging.debug(f"Estimating errors on Ei...")
         n_draws = 100
         samples = np.random.multivariate_normal(fit_params, cov_x, n_draws)
-        Ei_draws = np.array([predict_counts(null_counts, eff_ij, f_norms, self.rate_function(z_centers, sample))
+        Ei_draws = np.array([predict_counts(null_counts, eff_ij, f_norms, fit_rate_function(z_centers, sample))
                              for sample in samples]).T
         Ei_err = np.std(Ei_draws, axis=1)
 
@@ -1355,6 +1375,7 @@ class sauron_runner:
 
 
         rate_function = self.rate_function if csfr is None else self.rate_functions[csfr]
+        rate_function = self._fit_rate_function(rate_function, fit_args_dict["bin_edges_list"][survey])
 
         # Hold the stat variance at the best fit (as the fit's last IRLS step does), so the map's
         # delta-chi2 contours match the fit's errors.

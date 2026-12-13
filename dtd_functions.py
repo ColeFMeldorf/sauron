@@ -257,13 +257,81 @@ def dtd_rate_vec(z_array, dtd_func, args, kwargs, n_steps=10000, csfh_unc=None, 
                    # multiply by 1e-9 to convert the Gyr⁻¹ → yr⁻¹ if needed
 
 
-def dtd_rate(dtd_func, kwargs=None, n_steps=1000, csfh_unc=None, csfh_unc_mode="upper", csfr_func=None):
+def dtd_rate(dtd_func, kwargs=None, n_steps=10000, csfh_unc=None, csfh_unc_mode="upper", csfr_func=None):
     """ Define a wrapper function that allows us to set the DTD function (and the CSFR it's convolved
-    with) once and then call that repeatedly during fitting. """
+    with) once and then call that repeatedly during fitting.
+
+    n_steps was 1000 until 2026-12-13. With a uniform 1000-step grid over a 10 Gyr delay window, the 0.5 Gyr step
+    of the prompt-fraction DTD isn't resolved: the rate came out ~0.6% low at z < 0.4 relative to the converged
+    integral, which tilted the rate and biased fits on the prompt sims (fP 0.585 / eta 1.399 from a noiseless fit to
+    the sim's own rate file, vs 0.5888 / 1.382 at 10000 steps, truth 0.59 / 1.38). 10000 matches dtd_rate_vec's
+    default, used for the plotted truths. Costs ~0.09 s per call for ~150 redshifts. """
     if kwargs is None:
         kwargs = {}
     return lambda z, args: dtd_rate_vec(z, dtd_func, args, kwargs, n_steps, csfh_unc, csfh_unc_mode,
                                         csfr_func=csfr_func)
+
+
+class LinearDTDRate:
+    """Fast rate function for a DTD that is linear in its parameters: DTD(t; x) = sum_k c_k(x) * B_k(t).
+
+    Then R(z; x) = sum_k c_k(x) * I_k(z) with I_k(z) = dtd_rate_vec(z, B_k), which depends only on z, the CSFR and the
+    cosmology. The I_k are computed once per distinct z array (cached) with many integration steps, so each call
+    afterwards is a dot product: ~microseconds instead of ~0.1 s, and more accurate than the per-call integral.
+    Same call signature as dtd_rate's wrapper: rate(z, x)."""
+
+    def __init__(self, basis_funcs, coef_func, csfr_func, n_steps=100_000, csfh_unc=None, csfh_unc_mode="upper",
+                 chunk=16, max_cache=32):
+        self.basis_funcs, self.coef_func, self.csfr_func = list(basis_funcs), coef_func, csfr_func
+        self.n_steps, self.csfh_unc, self.csfh_unc_mode = n_steps, csfh_unc, csfh_unc_mode
+        self.chunk, self.max_cache = chunk, max_cache
+        self._cache = {}
+
+    def basis(self, z):
+        """(n_basis, len(z)) basis integrals I_k(z), cached on the exact z values."""
+        z = np.atleast_1d(np.asarray(z, dtype=float))
+        key = (z.shape, z.tobytes())
+        if key not in self._cache:
+            if len(self._cache) >= self.max_cache:
+                self._cache.pop(next(iter(self._cache)))  # drop the oldest entry
+            flat = z.ravel()
+            out = np.empty((len(self.basis_funcs), flat.size))
+            for k, b in enumerate(self.basis_funcs):
+                for s in range(0, flat.size, self.chunk):  # chunk over z: n_steps x len(z) arrays get large
+                    out[k, s:s + self.chunk] = dtd_rate_vec(flat[s:s + self.chunk], b, (), {}, self.n_steps,
+                                                            self.csfh_unc, self.csfh_unc_mode,
+                                                            csfr_func=self.csfr_func)
+            self._cache[key] = out.reshape((len(self.basis_funcs),) + z.shape)
+        return self._cache[key]
+
+    def __call__(self, z, x):
+        I = self.basis(z)
+        c = np.asarray(self.coef_func(x), dtype=float)
+        return np.tensordot(c, I, axes=1)
+
+
+def prompt_fraction_rate(csfr_func, n_steps=100_000, **kwargs):
+    """LinearDTDRate for prompt_fraction_DTD: the prompt plateau and the 1/t tail are the two bases."""
+    bases = [lambda t: np.where((t >= 0.04) & (t < 0.5), 1.0, 0.0),
+             lambda t: np.where(t >= 0.5, 1.0 / np.maximum(t, 0.5), 0.0)]
+
+    def coefs(x):
+        eta_Ia, fP = x
+        return [eta_Ia * fP * PROMPT_FRACTION_K / (1 - fP), eta_Ia]
+
+    return LinearDTDRate(bases, coefs, csfr_func, n_steps=n_steps, **kwargs)
+
+
+def binned_dtd_rate(bins, csfr_func, n_steps=100_000, **kwargs):
+    """LinearDTDRate for binned_DTD: one basis per delay bin, using binned_DTD's own bin-index rule."""
+    bins = np.asarray(bins, dtype=float)
+    n = len(bins) - 1
+
+    def make(k):
+        return lambda t: np.where(np.clip(np.digitize(t, bins) - 1, 0, n - 1) == k, 1.0, 0.0)
+
+    return LinearDTDRate([make(k) for k in range(n)], lambda x: np.asarray(x, dtype=float), csfr_func,
+                         n_steps=n_steps, **kwargs)
 
 
 def arbitrary_DTD(func, t_gyr, args, kwargs):
@@ -288,8 +356,11 @@ def binned_DTD(t_gyr, *vals, bins = np.linspace(0, 5, 11)):
     rate = vals[indices]
     return rate
 
+PROMPT_FRACTION_K = 7.132  # shared by prompt_fraction_DTD and prompt_fraction_rate
+
+
 def prompt_fraction_DTD(t, eta_Ia, fP):
-    K = 7.132
+    K = PROMPT_FRACTION_K
     # t is measured in Gyr
     rate = np.zeros_like(t)
     rate[t < 0.04] = 0

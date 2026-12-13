@@ -15,7 +15,8 @@ from plotting import LaurenNicePlots
 from scipy.optimize import nnls
 from scipy.linalg import solve_triangular
 from config_loader import load_config
-from runner import sauron_runner
+from runner import sauron_runner, cosmo as SAURON_COSMO
+from funcs import bin_average_nodes
 from types import SimpleNamespace
 sys.path.insert(0, str(pathlib.Path(__file__).parent))  # so latex_results is found however this is launched
 import latex_results
@@ -457,6 +458,14 @@ def _binned_rate_covariance(row, n_bins):
     return cov
 
 
+def _bin_averaged_true_rate(z_sn_edges, eta, fP):
+    """True prompt-fraction rate averaged over each SN z bin with sauron's weight (dV/dz / (1+z)). sauron's binned
+    rates are bin averages since the null counts were bin-integrated (2026-12-13), so the truth must be too."""
+    nodes, weights = bin_average_nodes(z_sn_edges, cosmo=SAURON_COSMO)
+    r = dtd_rate_vec(nodes.ravel(), prompt_fraction_DTD, (eta, fP), {}, csfr_func=csfr_double_power_law_uncorrected)
+    return np.sum(r.reshape(nodes.shape) * weights, axis=1)  # SNe / yr / Mpc^3
+
+
 def binned_dtd_plot(df, config_path=HOURGLASS_PROMPT_FAST1_BINNED_CONFIG, realization_row=0, error_col="error"):
     """Invert ONE realization's binned rate into a binned DTD, weighted by that realization's own reported
     covariance (sauron's total covariance, see _binned_rate_covariance), i.e. exactly what a single real survey
@@ -543,8 +552,7 @@ def binned_dtd_plot(df, config_path=HOURGLASS_PROMPT_FAST1_BINNED_CONFIG, realiz
         # measurement, so the comparison isolates noise/data problems.
         eta_val = 1.38e-4
         fP = 0.59
-        true_rate = dtd_rate_vec(z_centers, prompt_fraction_DTD, (eta_val, fP), {},
-                                 csfr_func=csfr_double_power_law_uncorrected)  # SNe / yr / Mpc^3
+        true_rate = _bin_averaged_true_rate(z_sn_edges, eta_val, fP)  # SNe / yr / Mpc^3
         Phi_true, _ = recover_dtd_weighted(true_rate, sigma, A, nonnegative=True)
         print("Measured / true rate per z-bin:", measured_rate / true_rate)
         print("Noiseless-truth inversion Phi:", Phi_true)
@@ -636,8 +644,7 @@ def realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=
     z_csfr_center = 0.5 * (z_csfr_edges[:-1] + z_csfr_edges[1:])
     A, _ = build_response_matrix(z_sn_edges, z_csfr_edges, csfr_double_power_law_uncorrected(z_csfr_center),
                                  tau_edges_Gyr)
-    true_rate = dtd_rate_vec(z_centers, prompt_fraction_DTD, (eta_true, fP_true), {},
-                             csfr_func=csfr_double_power_law_uncorrected)
+    true_rate = _bin_averaged_true_rate(z_sn_edges, eta_true, fP_true)
     rates = df15[[f"param_{i}" for i in range(n_z)]].to_numpy()
     errors = df15[[f"param_{i}_{error_col}" for i in range(n_z)]].to_numpy()
 

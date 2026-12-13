@@ -297,11 +297,55 @@ def non_parametric_histogram(z, x):
 
 import astropy.cosmology as cosmo
 cosmology = cosmo.LambdaCDM(H0=70, Om0=0.3, Ode0=0.7)
+_trapezoid = getattr(np, "trapezoid", None) or np.trapz  # np.trapz is gone in newer NumPy
+
+
+def bin_average_nodes(z_bins, cosmo=None, n_nodes=8):
+    """Gauss-Legendre nodes and normalized weights for averaging a smooth rate over each z bin with the weight
+    w = dV/dz / (1+z) (the weight SNANA generates with, and that calculate_null_counts averages the sim rate with):
+        <R>_i = sum_k weights[i, k] * R(nodes[i, k])
+    Returns nodes, weights of shape (n_bins, n_nodes). Not for rates with steps inside a bin (use a fine grid)."""
+    cosmo = cosmology if cosmo is None else cosmo
+    z_bins = np.asarray(z_bins, dtype=float)
+    x, gl_w = np.polynomial.legendre.leggauss(n_nodes)
+    lo, hi = z_bins[:-1, None], z_bins[1:, None]
+    nodes = 0.5 * (hi - lo) * x[None, :] + 0.5 * (hi + lo)
+    w = gl_w[None, :] * cosmo.differential_comoving_volume(nodes.ravel()).value.reshape(nodes.shape) / (1 + nodes)
+    return nodes, w / w.sum(axis=1, keepdims=True)
+
+
+def bin_averaged_rate(rate_function, z_bins_list, cosmo=None, n_nodes=8):
+    """Wrap rate_function(z, x) so it returns the bin-averaged rate <R>_i (see bin_average_nodes) for every bin of
+    every survey in z_bins_list (a list of bin-edge arrays, one per survey, concatenated in that order, as the fit's
+    z_centers are). The z argument must be those bin centres and is otherwise ignored. Needed because the null counts
+    are N_gen / <R_sim>_i, so the model rate they multiply must be the same kind of bin average."""
+    parts = [bin_average_nodes(zb, cosmo, n_nodes) for zb in z_bins_list]
+    nodes = np.concatenate([p[0] for p in parts])
+    weights = np.concatenate([p[1] for p in parts])
+    centers = np.concatenate([0.5 * (np.asarray(zb)[1:] + np.asarray(zb)[:-1]) for zb in z_bins_list])
+
+    def averaged(z, x):
+        z = np.atleast_1d(np.asarray(z, dtype=float))
+        if z.shape != centers.shape or not np.allclose(z, centers):
+            raise ValueError("bin_averaged_rate must be called with the fit's bin centres")
+        r = np.asarray(rate_function(nodes.ravel(), x), dtype=float).reshape(nodes.shape)
+        return np.sum(r * weights, axis=1)
+
+    return averaged
 
 
 def calculate_null_counts(z_bins, z_centers, N_gen=None, true_rate_function=None, rate_params=None,
-                          time=None, solid_angle=None, cosmo=None):
-    """Calculate the number of expected counts for 1 SN / Mpc^3 / yr over the survey volume and time."""
+                          time=None, solid_angle=None, cosmo=None, bin_integrate=True, n_sub=2001):
+    """Calculate the number of expected counts for 1 SN / Mpc^3 / yr over the survey volume and time.
+
+    null_i = N_gen_i / <R_sim>_i, where <R_sim>_i is the simulated rate averaged over true-z bin i with the weight
+    SNANA generates with, w = dV/dz / (1+z):  <R_sim>_i = int R_sim w dz / int w dz.
+
+    bin_integrate=False uses the rate at the bin centre instead, <R_sim>_i -> R_sim(z_centre_i) (the old behaviour).
+    That is only right if R_sim is linear across each bin. It fails badly when R_sim has a step inside a bin: the
+    POWERLAW2 Ia rate of the Roman/hourglass denominators drops ~5% at z = 1, which put a 3.8% error into the
+    0.92-1.07 bin and biased the prompt-fraction (fP, eta_Ia) fit (2026-12-13, 20 CFM_HG2_PROMPT_WITHSYS realizations).
+    """
 
     # Method 1, stupid method, divide N_gen by true rate.
     logging.debug("Ngen is {}, true_rate_function is {}, rate_params is {}".format(N_gen, true_rate_function, rate_params))
@@ -311,13 +355,28 @@ def calculate_null_counts(z_bins, z_centers, N_gen=None, true_rate_function=None
         logging.debug(f"Calculating null counts using N_gen and true_rate_function with rate_params: {rate_params}")
         if not isinstance(rate_params, str):
             logging.debug(f"Using rate parameters directly: {rate_params}")
-            fJ = true_rate_function(z_centers, rate_params)
+
+            def sim_rate(z):
+                return true_rate_function(np.asarray(z, dtype=float), rate_params)
         else:
             # open the file
             logging.debug(f"Reading rate parameters from file: {rate_params}")
             df = pd.read_csv(rate_params, comment="#", header=None, names=["z", "rate"],
                              sep=r"[\s,]+", engine="python")  # whitespace- or comma-delimited
-            fJ = np.interp(z_centers, df["z"], df["rate"])
+
+            def sim_rate(z):
+                return np.interp(z, df["z"], df["rate"])
+
+        if bin_integrate:
+            cosmo = cosmology if cosmo is None else cosmo
+            z_bins = np.asarray(z_bins, dtype=float)
+            fJ = np.empty(len(z_bins) - 1)
+            for i, (lo, hi) in enumerate(zip(z_bins[:-1], z_bins[1:])):
+                z = np.linspace(lo, hi, n_sub)
+                w = cosmo.differential_comoving_volume(z).value / (1 + z)
+                fJ[i] = _trapezoid(sim_rate(z) * w, z) / _trapezoid(w, z)
+        else:
+            fJ = sim_rate(z_centers)
         total_counts = N_gen / fJ
 
         return np.array(total_counts)

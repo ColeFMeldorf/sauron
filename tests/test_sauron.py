@@ -427,8 +427,10 @@ def test_rate_applied_at_true_z():
         runner, sim, z_bins, z_centers, N_gen = _smeared_survey(rng, n_bins, 100000, sim_params)
         eff_ij = runner.calculate_transfer_matrix("TOY")
         assert eff_ij.shape == (n_bins, n_bins)
+        # bin-centre null counts: this test checks the transfer-matrix algebra, which reproduces the scaled
+        # simulation exactly only when the null counts and the model rate are both taken at the bin centre
         null_counts = calculate_null_counts(z_bins, z_centers, N_gen=N_gen, true_rate_function=power_law,
-                                            rate_params=sim_params)
+                                            rate_params=sim_params, bin_integrate=False)
 
         def reweighted(params):
             weights = power_law(sim["true_z"], params) / power_law(sim["true_z"], sim_params)
@@ -456,6 +458,48 @@ def test_rate_applied_at_true_z():
             np.concatenate(expected), power_law)
     assert chi2(new_params, *args) < 1e-12
     assert chi2(sim_params, *args) > 100
+
+
+def test_linear_dtd_rate_matches_dtd_rate_vec():
+    """The precomputed-basis rates equal the direct convolution at the same n_steps, and reuse their cache."""
+    from dtd_functions import (prompt_fraction_rate, binned_dtd_rate, dtd_rate_vec, prompt_fraction_DTD,
+                               binned_DTD, csfr_double_power_law_uncorrected as csfr)
+    z = np.linspace(0.1, 2.9, 23)
+    n = 2000
+    fast = prompt_fraction_rate(csfr, n_steps=n)
+    for p in [(1.38e-4, 0.59), (1.2e-4, 0.3), (1.6e-4, 0.8)]:
+        np.testing.assert_allclose(fast(z, p), dtd_rate_vec(z, prompt_fraction_DTD, p, {}, n_steps=n,
+                                                            csfr_func=csfr), rtol=1e-10)
+    assert len(fast._cache) == 1
+    bins = np.array([0.0, 0.42, 2.4, 14.0])
+    fast_b = binned_dtd_rate(bins, csfr, n_steps=n)
+    vals = np.random.default_rng(1).uniform(1e-5, 1e-3, 3)
+    np.testing.assert_allclose(fast_b(z, vals), dtd_rate_vec(z, binned_DTD, tuple(vals), {"bins": bins},
+                                                             n_steps=n, csfr_func=csfr), rtol=1e-10)
+
+
+def test_bin_integrated_null_counts():
+    """Bin-averaged null counts times the bin-averaged model rate at the simulated rate give back N_gen, and the
+    bin integration removes the error a rate step inside a bin used to cause (POWERLAW2 step at z = 1)."""
+    from funcs import bin_averaged_rate, turnover_power_law
+    z_bins = np.linspace(0.2, 2.8, 19)
+    z_centers = 0.5 * (z_bins[1:] + z_bins[:-1])
+    N_gen = np.arange(1, 19) * 100.0
+    sim = [2.27e-5, 1.7]
+    null = calculate_null_counts(z_bins, z_centers, N_gen=N_gen, true_rate_function=power_law, rate_params=sim)
+    model = bin_averaged_rate(power_law, [z_bins])
+    np.testing.assert_allclose(null * model(z_centers, sim), N_gen, rtol=1e-6)
+    # a rate that is flat at 1 except a 5% step down at z = 1: the old bin-centre null count of the bin holding
+    # z = 1 (centre 0.994, rate 1) is off by the fraction of that bin's weight above z = 1 times 5%
+    step = [1.0, 0.0, 0.95, 0.0]
+    null_step = calculate_null_counts(z_bins, z_centers, N_gen=N_gen, true_rate_function=turnover_power_law,
+                                      rate_params=step)
+    null_old = calculate_null_counts(z_bins, z_centers, N_gen=N_gen, true_rate_function=turnover_power_law,
+                                     rate_params=step, bin_integrate=False)
+    k = np.searchsorted(z_bins, 1.0) - 1
+    ratio = null_step / null_old
+    assert 1.02 < ratio[k] < 1.03
+    np.testing.assert_allclose(np.delete(ratio, k), 1.0)
 
 
 def test_transfer_matrix_edges():
@@ -489,7 +533,7 @@ def test_chi():
     x = np.array([2.27e-5, 1.7])
     z_centers = 0.5 * (runner.z_bins[1:] + runner.z_bins[:-1])
     null_counts = calculate_null_counts(N_gen=N_gen, true_rate_function=power_law, rate_params=x, z_bins=runner.z_bins,
-                                        z_centers=z_centers)
+                                        z_centers=z_centers, bin_integrate=False)  # regression value predates it
 
     regression_chi = 10.444929
     measured_chi = chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, power_law, x0 = [2.27e-5, 1.7])
