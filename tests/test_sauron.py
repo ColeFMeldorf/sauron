@@ -1,7 +1,7 @@
 
 # Sauron
 from funcs import chi2, calculate_covariance_matrix_term, power_law, calculate_null_counts, \
-    rescale_CC_for_cov
+    rescale_CC_for_cov, binned_rate_denominator, predict_counts
 from runner import sauron_runner
 
 # Standard Library
@@ -378,7 +378,6 @@ def test_calc_effij():
 
     eff_ij = runner.calculate_transfer_matrix(survey)
     # Check that it is purely diagonal for this test case
-    eff_ij = eff_ij[1:-1, :]  # cutting off over and underflow bins in the true simulated redshift binning
     for i in range(eff_ij.shape[0]):
         for j in range(eff_ij.shape[1]):
             if i != j:
@@ -390,9 +389,84 @@ def test_calc_effij():
     runner.unpack_dataframes()
     survey = "DES"
     eff_ij = runner.calculate_transfer_matrix(survey)
-    eff_ij = eff_ij[1:-1, :]
     regression_eff_ij = np.load(pathlib.Path(__file__).parent / "test_regression/test_effij_regression.npy")
     np.testing.assert_allclose(eff_ij, regression_eff_ij, atol=1e-7)
+
+
+
+def _smeared_survey(rng, n_bins, n_events, sim_params):
+    """Toy survey with large redshift scatter and selection that depends on true z. Returns a stub runner holding
+    the simulation, plus the selected events. All true z lie inside the bins."""
+    z_bins = np.linspace(0.1, 0.1 + 0.15 * n_bins, n_bins + 1)
+    z_centers = 0.5 * (z_bins[1:] + z_bins[:-1])
+    # Generate at the bin centers, where sauron evaluates the rate, so the comparison is exact
+    weights = (1 + z_centers)**2 * power_law(z_centers, sim_params)
+    true_z = rng.choice(z_centers, size=n_events, p=weights / weights.sum())
+    selected = rng.random(n_events) < np.interp(true_z, [z_bins[0], z_bins[-1]], [0.9, 0.3])
+    sim = pd.DataFrame({"true_z": true_z[selected]})
+    sim["obs_z"] = sim["true_z"] + rng.normal(0.02, 0.2, len(sim))
+
+    runner = sauron_runner.__new__(sauron_runner)
+    runner.args = SimpleNamespace(plot=False)
+    runner.fit_args_dict = {"z_bins": {"TOY": z_bins}, "area_frac": {"TOY": 1.0}, "eff_ij": {}}
+    runner.datasets = {"TOY_DUMP_IA": SimpleNamespace(z_counts=lambda bins: np.histogram(true_z, bins)[0]),
+                       "TOY_SIM_IA": SimpleNamespace(df=sim, true_z_col="true_z", z_col="obs_z")}
+    return runner, sim, z_bins, z_centers, np.histogram(true_z, z_bins)[0]
+
+
+def test_rate_applied_at_true_z():
+    """With strong redshift scatter and a rate different from the simulated one, the predicted counts must equal the
+    simulation reweighted event by event at TRUE z. Two surveys with different numbers of bins are also combined."""
+    from scipy.sparse import block_diag
+    rng = np.random.default_rng(42)
+    sim_params = np.array([2.27e-5, 1.7])
+    new_params = np.array([3.0e-5, -1.0])
+
+    effs, nulls, f_norms, centers, expected = [], [], [], [], []
+    for n_bins, f_norm in [(8, 0.1), (5, 0.3)]:
+        runner, sim, z_bins, z_centers, N_gen = _smeared_survey(rng, n_bins, 100000, sim_params)
+        eff_ij = runner.calculate_transfer_matrix("TOY")
+        assert eff_ij.shape == (n_bins, n_bins)
+        null_counts = calculate_null_counts(z_bins, z_centers, N_gen=N_gen, true_rate_function=power_law,
+                                            rate_params=sim_params)
+
+        def reweighted(params):
+            weights = power_law(sim["true_z"], params) / power_law(sim["true_z"], sim_params)
+            return f_norm * np.histogram(sim["obs_z"], z_bins, weights=weights)[0]
+
+        # At the simulated rate the prediction is just the scaled simulation
+        at_sim_rate = predict_counts(null_counts, eff_ij, f_norm, power_law(z_centers, sim_params))
+        np.testing.assert_allclose(at_sim_rate, f_norm * np.histogram(sim["obs_z"], z_bins)[0])
+        # and the plotted rate points recover the simulated rate
+        D = binned_rate_denominator(null_counts, N_gen, eff_ij, f_norm)
+        np.testing.assert_allclose(at_sim_rate / D, power_law(z_centers, sim_params))
+
+        at_new_rate = predict_counts(null_counts, eff_ij, f_norm, power_law(z_centers, new_params))
+        np.testing.assert_allclose(at_new_rate, reweighted(new_params))
+        # Check the test is sensitive: applying the rate at observed z is clearly wrong here
+        assert np.max(np.abs(D * power_law(z_centers, new_params) / at_new_rate - 1)) > 0.1
+
+        effs.append(eff_ij)
+        nulls.append(null_counts)
+        f_norms.append(np.repeat(f_norm, n_bins))
+        centers.append(z_centers)
+        expected.append(reweighted(new_params))
+
+    args = (np.concatenate(nulls), np.concatenate(f_norms), np.concatenate(centers), block_diag(effs).toarray(),
+            np.concatenate(expected), power_law)
+    assert chi2(new_params, *args) < 1e-12
+    assert chi2(sim_params, *args) > 100
+
+
+def test_transfer_matrix_edges():
+    """Events with a true z outside the bins go to the edge rows, and a true-z bin with nothing generated gives a row
+    of zeros instead of NaN."""
+    runner, _, _, _, _ = _smeared_survey(np.random.default_rng(1), 3, 10, np.array([2.27e-5, 1.7]))
+    runner.fit_args_dict["z_bins"]["TOY"] = np.array([0.0, 1.0, 2.0, 3.0])
+    runner.datasets["TOY_DUMP_IA"] = SimpleNamespace(z_counts=lambda bins: np.array([10, 0, 20]))
+    runner.datasets["TOY_SIM_IA"].df = pd.DataFrame({"true_z": [-0.5, 0.5, 2.5, 3.5], "obs_z": [0.5, 1.5, 2.5, 1.5]})
+    np.testing.assert_allclose(runner.calculate_transfer_matrix("TOY"),
+                               [[0.1, 0.1, 0.0], [0.0, 0.0, 0.0], [0.0, 0.05, 0.05]])
 
 
 def test_chi():
@@ -1844,7 +1918,8 @@ def test_binned_rate_sys_err(tmp_path, monkeypatch):
     cov_sys = runner.fit_args_dict["cov_sys"][survey]
     null_counts = runner.fit_args_dict["null_counts"][survey]
     eff_ij = runner.fit_args_dict["eff_ij"][survey]
-    D = np.sum(null_counts * eff_ij * runner.fit_args_dict["f_norm"][survey], axis=0)
+    D = binned_rate_denominator(null_counts, runner.fit_args_dict["N_gen"][survey], eff_ij,
+                                runner.fit_args_dict["f_norm"][survey])
     sys_err = runner.final_counts[survey]["binned_rate_sys_err"]
     np.testing.assert_allclose(sys_err, np.sqrt(np.diag(cov_sys)) / D)
     assert np.any(sys_err > 0)
@@ -1893,8 +1968,8 @@ def test_cut_systematics_covariance(tmp_path):
     runner.apply_cuts(survey, datasets=tmp, cuts={**nominal_cuts, "c": tight_c})
     n_v = np.asarray(runner.calculate_CC_contamination(PROB_THRESH, 1, survey, datasets=tmp), dtype=float)
     eff_v = runner.calculate_transfer_matrix(survey, datasets=tmp, store=False)
-    P_nom = np.sum(N_gen * eff_nom, axis=0)
-    P_v = np.sum(N_gen * eff_v, axis=0)
+    P_nom = N_gen @ eff_nom
+    P_v = N_gen @ eff_v
     assert np.all(P_v > 0)
     delta = n_v * P_nom / P_v - n_nom
 

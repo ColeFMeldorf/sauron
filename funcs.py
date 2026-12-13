@@ -12,11 +12,32 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)  # Set to DEBUG for detailed output
 
 
+def predict_counts(null_counts, eff_ij, f_norm, fJ):
+    """Expected counts in each observed-z bin for a rate fJ given in each true-z bin.
+
+    eff_ij[i, j] is the fraction of events generated in true-z bin i that are selected in observed-z bin j, so the
+    rate (and null_counts) belong on the true-z axis and the sum over i moves events into observed bins:
+        E_j = f_norm_j * sum_i null_counts_i * fJ_i * eff_ij
+    """
+    return f_norm * ((null_counts * fJ) @ eff_ij)
+
+
+def binned_rate_denominator(null_counts, N_gen, eff_ij, f_norm):
+    """Factor D_j that turns the counts observed in bin j into a rate, rate_j = n_j / D_j, for plotted rate points.
+
+        D_j = f_norm_j * sum_i N_gen_i * eff_ij / R_sim(z_j),    R_sim = N_gen / null_counts
+    This uses the simulated rate to correct for migration between bins, so it is not used in the rate fit itself
+    (see predict_counts). Bins with no generated events give NaN.
+    """
+    null_counts, N_gen = np.asarray(null_counts, dtype=float), np.asarray(N_gen, dtype=float)
+    inverse_sim_rate = np.divide(null_counts, N_gen, out=np.full_like(N_gen, np.nan), where=N_gen > 0)
+    return predict_counts(N_gen, eff_ij, f_norm, 1.0) * inverse_sim_rate
+
+
 def calc_var_predict(null_counts, eff_ij, f_norm, x, zJ, rate_function):
     """Calculate the variance of the predicted counts."""
     fJ = rate_function(zJ, x)
-    var_predict = np.sum(null_counts * eff_ij * f_norm**2 * fJ**2, axis=0)
-    return var_predict
+    return predict_counts(null_counts, eff_ij, f_norm**2, fJ**2)
 
 
 def chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, rate_function, x0=None, cov_sys=0, x_ref=None,
@@ -35,11 +56,11 @@ def chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, rate_function, x0=No
     """
     zJ = z_centers
     fJ = rate_function(zJ, x)
-    Ei = np.sum(null_counts * eff_ij * f_norm * fJ, axis=0)
+    Ei = predict_counts(null_counts, eff_ij, f_norm, fJ)
 
     x_ref = x if x_ref is None else x_ref
     fJ_ref = rate_function(zJ, x_ref)
-    E_ref = np.sum(null_counts * eff_ij * f_norm * fJ_ref, axis=0)
+    E_ref = predict_counts(null_counts, eff_ij, f_norm, fJ_ref)
     var_data = np.clip(E_ref, 1e-3, None)  # Poisson variance of the expected counts
     var_predict = calc_var_predict(null_counts, eff_ij, f_norm, x_ref, zJ, rate_function)
 

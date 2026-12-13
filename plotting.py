@@ -67,7 +67,7 @@ def plot_efficiency_matrix(eff_ij, z_bins, survey):
     LaurenNicePlots()
     plt.clf()
     plt.figure(figsize=(7, 6), dpi = 200)
-    plt.imshow(eff_ij[1:-1, :].T, origin="lower", aspect="auto",
+    plt.imshow(eff_ij.T, origin="lower", aspect="auto",
                extent=[z_bins[0], z_bins[-1], z_bins[0], z_bins[-1]],
                vmin=0, vmax=np.max(eff_ij)
                )
