@@ -20,7 +20,8 @@ from astropy.cosmology import LambdaCDM
 from config_loader import load_config
 from funcs import (power_law, turnover_power_law, calculate_covariance_matrix_term, rescale_CC_for_cov,
                    calculate_null_counts, chi2, turnover_power_law_forced_cty, bin_averaged_rate,
-                   non_parametric_histogram, binned_rate_denominator, predict_counts)
+                   non_parametric_histogram, binned_rate_denominator, predict_counts,
+                   calc_var_predict)  # calc_var_predict: experimental denom covariance, may be removed
 import plotting
 from SN_dataset import SN_dataset
 
@@ -1063,7 +1064,8 @@ class sauron_runner:
             bounds = None
 
         def scaled_chi2(params, *args):
-            return chi2(params * scales, *args)
+            # N_gen sets the denominator (var_predict) variance, see funcs.calc_var_predict
+            return chi2(params * scales, *args, N_gen=N_gen)
 
 
         def _irls_minimize(cov_sys_arg, max_iter=20, rtol=1e-4):
@@ -1104,6 +1106,38 @@ class sauron_runner:
         logging.debug(f"Standard errors: {np.sqrt(np.diag(cov_x))}")
         chi_squared = result.fun
         logging.debug(f"chi_squared minimize: {chi_squared}")
+
+        # ------------------------------------------------------------------------------------------------
+        # EXPERIMENTAL (2026-12-14), MAY BE REMOVED: denominator-only parameter covariance.
+        # The chi2 variance includes var_predict, the Poisson noise of the denominator (null) sim. When many
+        # data realizations share ONE denominator, that term is common to all of them and does not average
+        # down; the scatter across realizations cannot see it. Here we isolate it with the linear sandwich
+        #   Cov_denom = Cov_x J^T W C_p W J Cov_x,  W = C_tot^-1 (the fit's weights), C_p = diag(var_predict),
+        # J = dE/dx at the best fit. Diagnostic only: it does not change the fit or cov_x. If this is
+        # dropped, also remove "denom_covariance" below and the {p}_denom_error / cov_denom_* columns in
+        # add_results (plotting_scripts fig_14_15_combined reads them if present).
+        try:
+            x_best = np.asarray(fit_params, dtype=float)
+            J = np.empty((len(n_data), len(x_best)))
+            for k in range(len(x_best)):
+                h = 1e-4 * max(abs(x_best[k]), abs(scales[k]))
+                xp, xm = x_best.copy(), x_best.copy()
+                xp[k] += h
+                xm[k] -= h
+                J[:, k] = (predict_counts(null_counts, eff_ij, f_norms, fit_rate_function(z_centers, xp))
+                           - predict_counts(null_counts, eff_ij, f_norms, fit_rate_function(z_centers, xm))) / (2 * h)
+            E_ref = predict_counts(null_counts, eff_ij, f_norms, fit_rate_function(z_centers, x_ref))
+            var_pred = calc_var_predict(null_counts, eff_ij, f_norms, x_ref, z_centers, fit_rate_function,
+                                        N_gen=N_gen)
+            C_tot = np.diag(np.clip(E_ref, 1e-3, None) + var_pred) + (0 if cov_sys is None else cov_sys)
+            W = np.linalg.pinv(C_tot)
+            M = cov_x @ J.T @ W
+            denom_cov_x = M @ np.diag(var_pred) @ M.T
+            logging.debug(f"Denominator-only errors (experimental): {np.sqrt(np.diag(denom_cov_x))}")
+        except Exception as e:  # never let the diagnostic break a fit
+            logging.warning(f"Denominator covariance (experimental) failed for {survey}: {e}")
+            denom_cov_x = None
+        # ------------------------------------------------------------------------------------------------
 
 
         # Redo the above without the cov_sys to determine the systematic_error
@@ -1158,7 +1192,7 @@ class sauron_runner:
                                                                 "z_centers": z_centers, "eff_ij": eff_ij,
                                                                 "n_data": n_data, "rate_function": fit_rate_function,
                                                                 "cov_sys": cov_sys, "x0": self.x0,
-                                                                "x_ref": x_ref})
+                                                                "x_ref": x_ref, "N_gen": N_gen})
 
             high_uncs = []
             low_uncs = []
@@ -1241,6 +1275,8 @@ class sauron_runner:
         self.final_counts[survey]["covariance"] = cov_x
         # Stat-only covariance (fit without cov_sys); used to split stat vs. total error in outputs/plots.
         self.final_counts[survey]["stat_covariance"] = no_sys_cov_x
+        # EXPERIMENTAL, MAY BE REMOVED: denominator-only covariance (see the sandwich block above).
+        self.final_counts[survey]["denom_covariance"] = denom_cov_x
         if marginalization_calculation:
             self.final_counts[survey]["grid_result"] = grid_result
             self.final_counts[survey]["high_uncs"] = high_uncs
@@ -1403,7 +1439,7 @@ class sauron_runner:
                                    rate_function,
                                    x0=self.x0,
                                    cov_sys=fit_args_dict["cov_sys"][survey],
-                                   x_ref=x_ref)
+                                   x_ref=x_ref, N_gen=fit_args_dict["N_gen"][survey])
                 # Note this is now unsquared
                 chi2_map[i][j] = np.sum(chi2_result)
         return chi2_map
@@ -1843,6 +1879,16 @@ class sauron_runner:
             for j, p2 in enumerate(param_names):
                 if i < j:
                     result_to_add[f"cov_{p}_{p2}"] = cov[i, j]
+
+        # EXPERIMENTAL, MAY BE REMOVED: denominator-only error/covariance (Poisson noise of the shared denominator
+        # sim, already included in {p}_error). Used by plotting_scripts fig_14_15_combined.
+        denom_cov = self.final_counts[survey].get("denom_covariance")
+        if denom_cov is not None:
+            for i, p in enumerate(param_names):
+                result_to_add[f"{p}_denom_error"] = np.sqrt(max(denom_cov[i, i], 0.0))
+                for j, p2 in enumerate(param_names):
+                    if i < j:
+                        result_to_add[f"cov_denom_{p}_{p2}"] = denom_cov[i, j]
 
         result_to_add["reduced_chi_squared"] = chi / ((len(z_bins)) - len(param_names))  # This needs to be fixed!
         result_to_add["survey"] = survey_name

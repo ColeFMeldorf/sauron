@@ -34,14 +34,28 @@ def binned_rate_denominator(null_counts, N_gen, eff_ij, f_norm):
     return predict_counts(N_gen, eff_ij, f_norm, 1.0) * inverse_sim_rate
 
 
-def calc_var_predict(null_counts, eff_ij, f_norm, x, zJ, rate_function):
-    """Calculate the variance of the predicted counts."""
+def calc_var_predict(null_counts, eff_ij, f_norm, x, zJ, rate_function, N_gen=None):
+    """Poisson variance of the predicted counts from the finite denominator (null) simulation.
+
+    With null_i = N_gen_i / R_sim_i and M_ij = N_gen_i * eff_ij selected sim events (Poisson),
+        E_j = f_j sum_i M_ij fJ_i / R_sim_i  ->  Var(E_j) = f_j^2 sum_i (null_i^2 / N_gen_i) fJ_i^2 eff_ij,
+    i.e. sum_i n_obs,ij r_i^2 f^2 with r_i = fJ_i / R_sim_i (paper eq. for sigma^2(n_predict)).
+    Before 2026-12-14 this used null_i in place of null_i^2 / N_gen_i, which is too small by a factor R_sim
+    (~2e-5), so the denominator noise was effectively left out. N_gen=None keeps that old (wrong) behaviour
+    with a warning, for callers that have not been updated.
+    """
     fJ = rate_function(zJ, x)
-    return predict_counts(null_counts, eff_ij, f_norm**2, fJ**2)
+    if N_gen is None:
+        logger.warning("calc_var_predict called without N_gen: using the old variance, which is too small "
+                       "by a factor R_sim. Pass N_gen.")
+        return predict_counts(null_counts, eff_ij, f_norm**2, fJ**2)
+    null_counts, N_gen = np.asarray(null_counts, dtype=float), np.asarray(N_gen, dtype=float)
+    w2 = np.divide(null_counts**2, N_gen, out=np.zeros_like(N_gen), where=N_gen > 0)
+    return predict_counts(w2, eff_ij, f_norm**2, fJ**2)
 
 
 def chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, rate_function, x0=None, cov_sys=0, x_ref=None,
-         debug=False):
+         debug=False, N_gen=None):
     """chi2 of the observed counts n_data against the model counts at parameters x.
 
     The statistical variance of each bin is taken from the MODEL evaluated at a reference point x_ref, held fixed
@@ -62,7 +76,7 @@ def chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, rate_function, x0=No
     fJ_ref = rate_function(zJ, x_ref)
     E_ref = predict_counts(null_counts, eff_ij, f_norm, fJ_ref)
     var_data = np.clip(E_ref, 1e-3, None)  # Poisson variance of the expected counts
-    var_predict = calc_var_predict(null_counts, eff_ij, f_norm, x_ref, zJ, rate_function)
+    var_predict = calc_var_predict(null_counts, eff_ij, f_norm, x_ref, zJ, rate_function, N_gen=N_gen)
 
     cov_stat = np.diag(var_data + var_predict)
     if cov_sys is None:
