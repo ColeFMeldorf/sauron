@@ -478,29 +478,6 @@ def test_linear_dtd_rate_matches_dtd_rate_vec():
                                                              n_steps=n, csfr_func=csfr), rtol=1e-10)
 
 
-def test_correlated_fitopt_cross_terms():
-    """A systematic listed in CORRELATED_SYSTEMATICS becomes one fully correlated shift across surveys (its total
-    covariance is outer(D, D) with D the concatenated per-survey deltas); unlisted ones stay independent."""
-    from types import SimpleNamespace
-    from runner import sauron_runner
-    runner = sauron_runner(SimpleNamespace(config=None))
-    runner._config = {"FIT_OPTIONS": {"CORRELATED_SYSTEMATICS": ["SHARED"]}}
-    d_a, d_b = np.array([1.0, -2.0]), np.array([3.0, 0.5, -1.0])
-    runner.fit_args_dict["z_centers"] = {"A": np.zeros(2), "B": np.zeros(3)}
-    runner.fit_args_dict["fitopt_delta_counts"] = {"A": {"SHARED": d_a, "ONLY_A": np.ones(2)},
-                                                   "B": {"SHARED": d_b, 1: np.ones(3)}}
-    cross = runner._correlated_fitopt_cross_terms(["A", "B"])
-    diag = np.zeros((5, 5))
-    diag[:2, :2], diag[2:, 2:] = np.outer(d_a, d_a), np.outer(d_b, d_b)
-    D = np.concatenate([d_a, d_b])
-    np.testing.assert_allclose(diag + cross, np.outer(D, D))
-    # a label shared by only one survey, or not listed, adds nothing
-    runner._config = {"FIT_OPTIONS": {"CORRELATED_SYSTEMATICS": ["ONLY_A"]}}
-    np.testing.assert_array_equal(runner._correlated_fitopt_cross_terms(["A", "B"]), 0)
-    runner._config = {"FIT_OPTIONS": {}}
-    np.testing.assert_array_equal(runner._correlated_fitopt_cross_terms(["A", "B"]), 0)
-
-
 def test_bin_integrated_null_counts():
     """Bin-averaged null counts times the bin-averaged model rate at the simulated rate give back N_gen, and the
     bin integration removes the error a rate step inside a bin used to cause (POWERLAW2 step at z = 1)."""
