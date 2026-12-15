@@ -874,20 +874,34 @@ def fig_3_point_5(prob_thresh=0.5, config_path=SDSS_PLUS_DES_RATE_CONFIG, tag=""
     ]
     surveys = ["DES", "SDSS"]
 
-    fig, axes = plt.subplots(len(surveys), len(cols_and_bins), figsize=(24, 7), dpi=200)
+    # 3 columns x 4 rows: DES in the top two rows, SDSS in the bottom two, with a line between them
+    n_cols = 3
+    n_rows = int(np.ceil(len(cols_and_bins) / n_cols))  # per survey
+    fig = plt.figure(figsize=(12, 14), dpi=200)
+    left, right = 0.08, 0.985  # same panel edges for both surveys, so the columns line up
+    x_mid = 0.5 * (left + right)  # titles are centered on the panels, not on the page
+    panel_tops, block_height, line_y = [0.942, 0.465], 0.39, 0.507  # figure fractions
     for i, survey in enumerate(surveys):
         sim, data = load_nominal_sim_and_data(config_path, survey)
         sim = sim[sim["PROB_SCONE"] > prob_thresh]
         data = data[data["PROB_SCONE"] > prob_thresh]
         print(f"{survey}: {len(data)} data, {len(sim)} sim "
               f"({np.isin(sim['SIM_GENTYPE'], [1]).sum()} Ia) passing cuts")
+        axes = fig.add_gridspec(n_rows, n_cols, left=left, right=right, top=panel_tops[i],
+                                bottom=panel_tops[i] - block_height, wspace=0.2, hspace=0.28).subplots()
         for j, (col, bins) in enumerate(cols_and_bins):
-            data_vs_sim_histogram(axes[i, j], sim, data, col, bins[survey] if isinstance(bins, dict) else bins)
-        axes[i, 0].set_ylabel(f"{survey}\nCounts")
-    fig.suptitle(rf"Data vs. sim, $P_{{\rm Ia}}$ > {prob_thresh}")
-    axes[0, -1].legend(loc="lower right", fontsize=8)
+            data_vs_sim_histogram(axes.flat[j], sim, data, col, bins[survey] if isinstance(bins, dict) else bins)
+            if col == "PROB_SCONE":
+                axes.flat[j].set_xlabel(r"$P_{\rm Ia}$")
+        for ax in axes[:, 0]:
+            ax.set_ylabel("Counts")
+        fig.text(x_mid, panel_tops[i] + 0.008, survey, fontsize=18, fontweight="bold", ha="center", va="bottom")
+    fig.add_artist(plt.Line2D([left, right], [line_y, line_y], color="0.3", lw=1.5))  # separates DES from SDSS
+    handles, labels = axes.flat[0].get_legend_handles_labels()  # same entries in every panel
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(x_mid, 0.005), ncol=len(labels), fontsize=13)
+    fig.align_ylabels()
+    fig.suptitle(rf"Data vs. sim, $P_{{\rm Ia}}$ > {prob_thresh}", x=x_mid, y=0.985)
 
-    plt.tight_layout()
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
     outname = generated_figures_dir / f"data_vs_sim_DES_SDSS{tag}.png"
@@ -1247,9 +1261,25 @@ def _error_key_handles(eom_label=r"Error on the mean (scatter / $\sqrt{N}$" + "\
                    label="Typical error, one realization\n(median reported, stat + sys)")]
 
 
+# Delta chi2 of the 1, 2 and 3 sigma joint confidence regions for 2 parameters (same levels as plotting.py)
+DELTA_CHI2_2PAR = (2.30, 6.18, 11.83)
+
+
+def _confidence_ellipses(ax, x, y, cov, color):
+    """1, 2 and 3 sigma joint (2-parameter) confidence ellipses centred on (x, y), for a Gaussian with 2x2
+    covariance cov (x first). Drawn darkest for 1 sigma, lightest for 3 sigma."""
+    L = np.linalg.cholesky(cov)
+    t = np.linspace(0, 2 * np.pi, 400)
+    circle = np.array([np.cos(t), np.sin(t)])
+    for dchi2, alpha in zip(DELTA_CHI2_2PAR, (1.0, 0.65, 0.35)):
+        ex, ey = np.sqrt(dchi2) * L @ circle
+        ax.plot(x + ex, y + ey, color=color, lw=1, alpha=alpha, zorder=2)
+
+
 def fig_14_combined_plot(df14, eta_true=1.38e-4, fP_true=0.59):
     """Fig 14: mean over the 20 realizations of the parametric (fP, eta_Ia) fit, Roman alone and Roman + DES + SDSS.
-    Error bars: see _mean_with_two_errors."""
+    Error bars: see _mean_with_two_errors. Ellipses: 1, 2, 3 sigma joint regions of the mean, i.e. the thick
+    error bars plus their covariance (scatter covariance / N + shared-denominator covariance)."""
     LaurenNicePlots()
     fig, ax = plt.subplots(figsize=(4.5, 4), dpi=300)
     summary = []
@@ -1269,6 +1299,12 @@ def fig_14_combined_plot(df14, eta_true=1.38e-4, fP_true=0.59):
         _mean_with_two_errors(ax, fP.mean(), eta.mean(), np.hypot(sd_fP / np.sqrt(n), den_fP),
                               np.hypot(sd_eta / np.sqrt(n), den_eta), err_fP, err_eta,
                               color, marker, f"{label} (mean of {n})")
+        cov_mean = np.cov(fP, eta) / n  # ddof=1, so its diagonal is (scatter / sqrt(N))^2
+        # EXPERIMENTAL, may be removed: shared-denominator covariance, as in the error bars
+        c = "cov_denom_eta_{Ia}_f_P"
+        den_cov = float(np.median(d[c])) * 1e4 if c in d else 0.0
+        cov_mean += np.array([[den_fP ** 2, den_cov], [den_cov, den_eta ** 2]])
+        _confidence_ellipses(ax, fP.mean(), eta.mean(), cov_mean, color)
         for q, v, t, col, scale in (("f_P", fP, fP_true, "f_P", 1),
                                     ("eta_Ia_x1e4", eta, eta_true * 1e4, "eta_{Ia}", 1e4)):
             sd = v.std(ddof=1)
@@ -1287,7 +1323,12 @@ def fig_14_combined_plot(df14, eta_true=1.38e-4, fP_true=0.59):
     ax.set_ylabel(r"$\eta_{Ia}$ [$\times 10^{-4}$]")
     ax.set_title("Prompt-fraction DTD fit", fontsize=10)
     handles, _ = ax.get_legend_handles_labels()
-    ax.legend(handles=handles + _error_key_handles(), fontsize=6, loc="lower left")
+    from matplotlib.lines import Line2D
+    ellipse_key = Line2D([], [], color="0.3", lw=1, marker="o", mfc="none", ms=6, ls="none",
+                         label="1, 2, 3$\\sigma$ joint regions\nfor the mean")
+    y_lo, y_hi = ax.get_ylim()
+    ax.set_ylim(y_lo - 0.1 * (y_hi - y_lo), y_hi)  # room for the legend below the error bars
+    ax.legend(handles=handles + _error_key_handles() + [ellipse_key], fontsize=6, loc="lower left")
     fig.tight_layout()
     outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "fig14_roman_vs_combined.png"
     fig.savefig(outpath, bbox_inches="tight")

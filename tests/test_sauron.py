@@ -1323,7 +1323,17 @@ save = True, outpath = pathlib.Path(__file__).parent / "test_plots/coverage_scat
 
     print("Weighted Alpha Mean:", weighted_alpha_mean)
     print("Weighted Beta Mean:", weighted_beta_mean)
-    plt.errorbar(weighted_alpha_mean, weighted_beta_mean, xerr = alpha_err, yerr = beta_err, fmt = "o", color = "k", label = "Weighted Mean", ms = 5)
+    # EXPERIMENTAL, MAY BE REMOVED: the realizations share one denominator sim per survey, so its Poisson noise is
+    # common to all of them and does not average down. Add it (median denominator-only error from runner.py) in
+    # quadrature to the error on the mean, as in figs 14 and 15. 0 if the results lack the columns.
+    alpha_denom_err, beta_denom_err = (np.median(results[f"{p}_denom_error"]) if f"{p}_denom_error" in results else 0.0
+                                       for p in (a, b))
+    alpha_mean_err, beta_mean_err = np.hypot(alpha_err, alpha_denom_err), np.hypot(beta_err, beta_denom_err)
+    print("Error on Alpha Mean (without, with shared-denominator noise):", alpha_err, alpha_mean_err)
+    print("Error on Beta Mean (without, with shared-denominator noise):", beta_err, beta_mean_err)
+    # Unweighted mean, drawn on top of everything so it stands out from the individual realizations
+    plt.errorbar(np.mean(results[a]), np.mean(results[b]), xerr = alpha_mean_err, yerr = beta_mean_err,
+                 fmt = "o", color = "gold", ms = 5, elinewidth = 2.5, label = "Mean", zorder = 10)
     print("Unweighted Alpha Mean:", np.mean(results[a]))
     print("Unweighted Beta Mean:", np.mean(results[b]))
 
