@@ -58,6 +58,7 @@ HOURGLASS_PROMPT_WITHSYS20_CONFIG = "/home/colefmeldorf/sauron/config_files/conf
 HOURGLASS_PROMPT_WITHSYS20_BINNED_CONFIG = \
     "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_withsys20_binned.yml"
 
+FIG_OUTPUT_DIR = "generated_figures_fresh"
 
 def get_function_name():
     return sys._getframe(2).f_code.co_name
@@ -72,7 +73,7 @@ def fetch_from_path_and_check_new(path, starttime, caller):
     else:
         print(f"Fetching {path}")
     # move to ./generated_figures
-    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
     new_path = generated_figures_dir / os.path.basename(path)
     # Check that the new path isn't already existing
@@ -267,7 +268,7 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
     plt.subplots_adjust(wspace = 0.4)
     #plt.tight_layout()
     plt.suptitle("DES Photometric Redshift Performance Compared to Simulation", y = 1.02)
-    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     plt.savefig(generated_figures_dir / f"photometric_redshift_performance_{survey}.png", bbox_inches='tight')
 
 
@@ -328,7 +329,7 @@ def binned_rate_plot(starttime):
     transform=plt.gca().transAxes, fontsize=14, verticalalignment="bottom", horizontalalignment="right", bbox=props)
 
     plt.title("Binned Volumetric Rate Comparison between SDSS and DES", fontsize = 16, y=1.08)
-    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     plt.savefig(generated_figures_dir / "binned_rate_comparison.png")
 
 
@@ -428,7 +429,7 @@ def binned_rate_hourglass(df, z_bins=None, tag="", n_drop_high=0, show_predicted
     plt.ticklabel_format(axis="y", style="sci", scilimits=(-5, -5))
     plt.suptitle("Roman Forecast vs. S20 Data Compendium ", fontsize = 16)
     plt.tight_layout()
-    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     plt.savefig(generated_figures_dir / f"roman_forecast_vs_s20_data_compendium{tag}.png")
 
 
@@ -627,7 +628,7 @@ def binned_dtd_plot(df, config_path=HOURGLASS_PROMPT_FAST1_BINNED_CONFIG, realiz
         plt.ylabel(r"$\Phi(\tau)$ [SNe / M$_\odot$ / Gyr]")
 
     plt.legend(fontsize=6, loc="lower left")
-    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     plt.savefig(generated_figures_dir / "roman_forecast_binned_dtd.png", bbox_inches="tight")
     print("saved to", generated_figures_dir / "roman_forecast_binned_dtd.png")
 
@@ -720,7 +721,7 @@ def realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=
     ax15.legend(fontsize=7, loc="lower right")
 
     fig.tight_layout()
-    outpath = pathlib.Path(__file__).parent / "generated_figures" / "realizations_fig14_fig15.png"
+    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "realizations_fig14_fig15.png"
     fig.savefig(outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
@@ -830,7 +831,7 @@ def load_nominal_sim_and_data(config_path, survey):
 
 def data_vs_sim_histogram(ax, sim, data, col, bins):
     """Sim (All / Ia / CC) normalized to the number of data events, with data as points.
-    Same normalization and chi^2 as simple_histogram_plot in DES_SDSS_comparison_plots.py."""
+    Same normalization and chi^2 as simple_histogram_plot in DES_SDSS_comparison_plots.py (chi^2 is only printed)."""
     w = len(data) / len(sim)
     is_ia = np.isin(sim["SIM_GENTYPE"], [1])
 
@@ -852,8 +853,6 @@ def data_vs_sim_histogram(ax, sim, data, col, bins):
     sim_err[sim_err == 0] = 1
     chisq = np.nansum((n_data - w * n_sim) ** 2 / (data_err ** 2 + sim_err ** 2))
     dof = len(n_data)
-    ax.text(0.03, 0.97, rf"$\chi^2$/dof = {chisq:.1f}/{dof}", transform=ax.transAxes,
-            ha="left", va="top", fontsize=9)
     print(f"  {col}: chi^2 = {chisq:.2f}, dof = {dof}, sim norm = {w:.4f}")
 
     ax.set_yscale("log")
@@ -861,19 +860,21 @@ def data_vs_sim_histogram(ax, sim, data, col, bins):
 
 
 def fig_3_point_5(prob_thresh=0.5, config_path=SDSS_PLUS_DES_RATE_CONFIG, tag=""):
-    """Data vs. sim distributions of x1, c, PROB_SCONE and FITPROB for DES and SDSS,
-    for all SNe passing the nominal cuts (CUTS + redshift range in the master config)
-    and PROB_SCONE > prob_thresh (same threshold as --prob_thresh in run_a_cmd)."""
+    """Data vs. sim distributions of x1, c, mB, mBERR, PROB_SCONE and FITPROB for DES and SDSS.
+    Every panel shows the same SNe: those passing all the nominal cuts (CUTS, i.e. x1, c and FITPROB, + redshift range
+    in the master config) and PROB_SCONE > prob_thresh (same threshold as --prob_thresh in run_a_cmd)."""
     LaurenNicePlots()
     cols_and_bins = [
         ("x1", np.linspace(-3, 3, 21)),
         ("c", np.linspace(-0.3, 0.3, 21)),
+        ("mB", {"DES": np.linspace(18.5, 25.5, 29), "SDSS": np.linspace(17, 23, 25)}),  # 0.25 mag bins
+        ("mBERR", np.linspace(0, 1, 21)),
         ("PROB_SCONE", np.linspace(prob_thresh, 1, 11)),
         ("FITPROB", np.linspace(0, 1, 21)),
     ]
     surveys = ["DES", "SDSS"]
 
-    fig, axes = plt.subplots(len(surveys), len(cols_and_bins), figsize=(16, 7), dpi=200)
+    fig, axes = plt.subplots(len(surveys), len(cols_and_bins), figsize=(24, 7), dpi=200)
     for i, survey in enumerate(surveys):
         sim, data = load_nominal_sim_and_data(config_path, survey)
         sim = sim[sim["PROB_SCONE"] > prob_thresh]
@@ -881,13 +882,13 @@ def fig_3_point_5(prob_thresh=0.5, config_path=SDSS_PLUS_DES_RATE_CONFIG, tag=""
         print(f"{survey}: {len(data)} data, {len(sim)} sim "
               f"({np.isin(sim['SIM_GENTYPE'], [1]).sum()} Ia) passing cuts")
         for j, (col, bins) in enumerate(cols_and_bins):
-            data_vs_sim_histogram(axes[i, j], sim, data, col, bins)
+            data_vs_sim_histogram(axes[i, j], sim, data, col, bins[survey] if isinstance(bins, dict) else bins)
         axes[i, 0].set_ylabel(f"{survey}\nCounts")
     fig.suptitle(rf"Data vs. sim, $P_{{\rm Ia}}$ > {prob_thresh}")
     axes[0, -1].legend(loc="lower right", fontsize=8)
 
     plt.tight_layout()
-    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
     outname = generated_figures_dir / f"data_vs_sim_DES_SDSS{tag}.png"
     plt.savefig(outname)
@@ -974,7 +975,7 @@ def cc_decontamination_plot(config_path=SDSS_PLUS_DES_COVERAGE_CONFIG, prob_thre
     plt.legend()
     plt.tight_layout()
 
-    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
     outname = generated_figures_dir / "cc_decontamination_accuracy.png"
     plt.savefig(outname)
@@ -994,7 +995,7 @@ def cc_decontamination_plot(config_path=SDSS_PLUS_DES_COVERAGE_CONFIG, prob_thre
 
 def fig_4_and_6():
     outpath = run_a_cmd(SDSS_PLUS_DES_COVERAGE_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
-    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
 
     df = pd.read_csv(outpath)
     df = df[df["survey"].str.contains("combined")]
@@ -1172,7 +1173,7 @@ def withsys20_realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_
     ax15.legend(fontsize=6, loc="lower right")
 
     fig.tight_layout()
-    outpath = pathlib.Path(__file__).parent / "generated_figures" / "realizations_fig14_fig15_withsys20.png"
+    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "realizations_fig14_fig15_withsys20.png"
     fig.savefig(outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
@@ -1237,11 +1238,11 @@ def _mean_with_two_errors(ax, x, y, x_eom, y_eom, x_one, y_one, color, marker, l
                 capsize=3, capthick=1.5, zorder=5, label=label)
 
 
-def _error_key_handles():
-    """Grey legend entries explaining the two error bars (same for every sample)."""
+def _error_key_handles(eom_label=r"Error on the mean (scatter / $\sqrt{N}$" + "\n"
+                                 + r"$\oplus$ shared-denominator noise)"):  # EXPERIMENTAL denom term, may be removed
+    """Grey legend entries explaining the two error bars (same for every sample). eom_label describes the thick one."""
     from matplotlib.lines import Line2D
-    return [Line2D([], [], color="0.3", lw=2.2, marker="_", ms=6, mew=1.5,
-                   label=r"Error on the mean (scatter / $\sqrt{N}$" + "\n" + r"$\oplus$ shared-denominator noise)"),  # EXPERIMENTAL denom term, may be removed
+    return [Line2D([], [], color="0.3", lw=2.2, marker="_", ms=6, mew=1.5, label=eom_label),
             Line2D([], [], color="0.3", lw=0.9, alpha=0.55,
                    label="Typical error, one realization\n(median reported, stat + sys)")]
 
@@ -1288,7 +1289,7 @@ def fig_14_combined_plot(df14, eta_true=1.38e-4, fP_true=0.59):
     handles, _ = ax.get_legend_handles_labels()
     ax.legend(handles=handles + _error_key_handles(), fontsize=6, loc="lower left")
     fig.tight_layout()
-    outpath = pathlib.Path(__file__).parent / "generated_figures" / "fig14_roman_vs_combined.png"
+    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "fig14_roman_vs_combined.png"
     fig.savefig(outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
@@ -1382,6 +1383,7 @@ def fig_15_combined_plot(df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=(0.
                                 error_of_mean_pct=100 * sd / np.sqrt(len(reals)),
                                 bias_over_eom=resid[:, j].mean() / (sd / np.sqrt(len(reals))),
                                 scatter_pct=100 * sd,
+                                median_reported_error=np.median(Phi_err[:, j]),  # latex_results quotes this
                                 median_reported_pct=100 * np.median(Phi_err[:, j] / Phi_true[:, j]),
                                 denom_pct=100 * den_rel[j],  # EXPERIMENTAL, may be removed
                                 error_of_mean_with_denom_pct=100 * eom_tot,
@@ -1410,18 +1412,20 @@ def fig_15_combined_plot(df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=(0.
     from matplotlib.lines import Line2D
     truth_key = Line2D([], [], color="0.3", lw=1, ls="--", label="Truth: noiseless rate inverted\n(same A and weights)")
     handles, _ = ax.get_legend_handles_labels()
-    ax.legend(handles=handles + [truth_key] + _error_key_handles(), fontsize=6, loc="lower left")
+    # The error on the mean is scatter / sqrt(N), plus the shared-denominator noise in quadrature (see above)
+    eom_label = f"Error on the mean across {len(reals)} realizations"
+    ax.legend(handles=handles + [truth_key] + _error_key_handles(eom_label), fontsize=6, loc="lower left")
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlim(tau_edges_Gyr[0], tau_edges_Gyr[-1])
     ax.set_ylabel(r"$\Phi(\tau)$ [SNe / M$_\odot$ / Gyr]")
-    ax.set_title("Binned DTD from the binned rate", fontsize=10)
+    ax.set_title("Non-parametric DTD recovery", fontsize=10)
     axr.axhline(0, color="0.45", ls="--", lw=1)
     for e in tau_edges_Gyr[1:-1]:
         axr.axvline(e, color="0.85", lw=0.6, zorder=0)
     axr.set_xlabel("Delay time (Gyr)")
     axr.set_ylabel("Residual from\ntruth [%]")
-    outpath = pathlib.Path(__file__).parent / "generated_figures" / "fig15_roman_vs_combined.png"
+    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "fig15_roman_vs_combined.png"
     fig.savefig(outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
@@ -1599,7 +1603,7 @@ def figure_XX(prob_thresh=0.5):
     fig.suptitle("Spectroscopically confirmed SNe: true vs. predicted Ia after CC decontamination")
     plt.tight_layout(rect=(0, 0, 1, 0.92))
 
-    generated_figures_dir = pathlib.Path(__file__).parent / "generated_figures"
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
     outname = generated_figures_dir / "spec_confirmed_CC_decontamination.png"
     plt.savefig(outname)

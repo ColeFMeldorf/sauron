@@ -363,7 +363,12 @@ def summary_plot(runner, x_zoom=1.0):
                     label = None
                     color = "C"+str(color_index)
 
-                ax1.fill_between(z_centers, predicted_rate_16, predicted_rate_84, color=color, alpha=0.5, label=label)
+                if "predicted_rate_fine_16" in item:  # combined fit: one band over all surveys (see runner.py)
+                    ax1.fill_between(z_centers_fine, item["predicted_rate_fine_16"], item["predicted_rate_fine_84"],
+                                     color=color, alpha=0.5, label=label)
+                else:
+                    ax1.fill_between(z_centers, predicted_rate_16, predicted_rate_84, color=color, alpha=0.5,
+                                     label=label)
 
 
                 #f_x = [0.05504582463125854, 0.0703363706701545, 0.10193679720668135, 0.15494386472749114, 0.2008154146511998, 0.262996845072539, 0.25178381325454047, 0.3058103034270645, 0.35473994491995636, 0.45157989344700566, 0.548419841974055, 0.6523953080982056, 0.7502545910839893, 0.8521913882906709, 0.9531090274245768]
@@ -418,9 +423,11 @@ def summary_plot(runner, x_zoom=1.0):
                 lit_hlines = []  # (y, color, label)
                 lit_vlines = []  # (x, color, label)
                 if runner.rate_function_name == "power_law":
-                    lit_points = [(1.82, 2e-5, .386, .32 * 1e-5, "red", 10, "Lasker (2020)"),
-                                  (1.7, 2.27e-5, 0.21, 0.19e-5, "cyan", 10, "Frohmaier (2019)"),
-                                  (2.04, 2.32e-5, 0.9, 0.15e-5, "green", 10, "Dilday (2010)")]
+                    lit_points = [(1.82, 2e-5,    .386, .32 * 1e-5,  "red",     10, "Lasker (2020)"),
+                                  (1.7,  2.27e-5, 0.21, 0.19e-5,     "cyan",    10, "Frohmaier (2019)"),
+                                  (2.04, 2.32e-5, 0.9,  0.15e-5,     "green",   10, "Dilday (2010)"),
+                                  (2.11, 1.7e-5,  0.28, 0.3e-5,      "orange",  10, "Perrett (2012)"),
+                                  (1.55, 2.4e-5,  0.02, 0.02e-5,     "magenta", 10, "Strolger (2020)")]
                 if "AplusB" in runner.rate_function_name:
                     lit_points = [(9.3e-4, 2.8e-14, 3.1e-4, 1.2e-14, "magenta", 5, "D08)"),
                                   (3.3e-4, 1.9e-14, 0.2e-4, 0.1e-14, "red", 5, "P12"),
@@ -529,9 +536,12 @@ def summary_plot(runner, x_zoom=1.0):
                     stat_cols = [f"{param_names[1]}_stat_error", f"{param_names[0]}_stat_error"]
                     has_stat_split = all(col in df.columns for col in stat_cols)
                     if has_stat_split:
+                        # White shows against the chi2 map; with contours only (multiple CSFRs) the background is
+                        # white, so use grey there.
+                        sys_color = "white" if im is not None else "grey"
                         ax2.errorbar(df[param_names[1]], df[param_names[0]],
                                      xerr=df[f"{param_names[1]}_error"], yerr=df[f"{param_names[0]}_error"],
-                                     fmt="none", ecolor="white", elinewidth=3, capsize=0, zorder=3,
+                                     fmt="none", ecolor=sys_color, elinewidth=3, capsize=0, zorder=3,
                                      label=None if sys_bar_labelled_ax2 else "Stat ⊕ sys")
                         sys_bar_labelled_ax2 = True
                         ax2.errorbar(df[param_names[1]], df[param_names[0]],

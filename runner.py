@@ -363,6 +363,14 @@ class sauron_runner:
                 csfr_name: dtd_rate(dtd_func, kwargs=dtd_kwargs, csfr_func=csfr_func_name_dictionary[csfr_name])
                 for csfr_name in self.csfr_names
             }
+            # Coarser copies used only to draw the chi2 maps (generate_chi2_map: 2500 rate calls per map). 500
+            # log-spaced delay steps: ~4x faster than the fit's 2000, max rate error ~5e-4 for power-law beta in
+            # [-2.2, -0.6], invisible in a delta-chi2 contour plot. The fits themselves never use these.
+            self.plot_rate_functions = {
+                csfr_name: dtd_rate(dtd_func, kwargs=dtd_kwargs, csfr_func=csfr_func_name_dictionary[csfr_name],
+                                    n_steps=500)
+                for csfr_name in self.csfr_names
+            }
         # self.rate_function is the "currently active" rate function — everything downstream
         # (fit_rate, summary_plot, etc.) keeps reading this one attribute. sauron.py is responsible for
         # pointing it at a different entry of self.rate_functions before each fit when
@@ -1304,6 +1312,13 @@ class sauron_runner:
             "predicted_rate": rate_fine,
             "chi": chi_squared,
         }
+        # Combined fits: z_centers is each survey's bins in turn (unsorted, possibly repeated), so the per-bin band
+        # above would draw one overlapping band per survey. Instead give one band from the same parameter draws
+        # pushed through the rate model on the fine grid of the best-fit curve.
+        if survey == "combined" and "non_parametric" not in self.rate_function_name:
+            rate_fine_draws = np.array([self.rate_function(z_centers_fine, sample) for sample in samples])
+            new_plot["predicted_rate_fine_16"], new_plot["predicted_rate_fine_84"] = \
+                np.percentile(rate_fine_draws, [16, 84], axis=0)
         self.rates_to_plot[survey].append(new_plot)
         if survey != "combined":
             logging.debug(f"Calculating binned redshift errors for dataset {survey}...")
@@ -1413,6 +1428,12 @@ class sauron_runner:
 
 
         rate_function = self.rate_function if csfr is None else self.rate_functions[csfr]
+        # Use the coarser plotting-only rate integral where one exists (power-law DTD; see plot_rate_functions).
+        plot_rates = getattr(self, "plot_rate_functions", {})
+        if plot_rates:
+            if csfr is None:  # the active rate function: find which CSFR it belongs to
+                csfr = next((k for k, f in self.rate_functions.items() if f is self.rate_function), None)
+            rate_function = plot_rates.get(csfr, rate_function)
         rate_function = self._fit_rate_function(rate_function, fit_args_dict["bin_edges_list"][survey])
 
         # Hold the stat variance at the best fit (as the fit's last IRLS step does), so the map's

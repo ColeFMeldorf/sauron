@@ -199,7 +199,7 @@ def _dt_dz(zprime):
 
 # ── 3. FULLY VECTORISED fP_rate ───────────────────────────────────────────────
 def dtd_rate_vec(z_array, dtd_func, args, kwargs, n_steps=10000, csfh_unc=None, csfh_unc_mode="upper",
-                  csfr_func=None):
+                  csfr_func=None, log_delay=False):
     """ Evaluate fP_rate for every z in z_array simultaneously.
 
     Parameters
@@ -213,6 +213,12 @@ def dtd_rate_vec(z_array, dtd_func, args, kwargs, n_steps=10000, csfh_unc=None, 
         (z, uncertainty=None, uncertainty_mode="upper"), same as csfr_double_power_law. Defaults to
         csfr_double_power_law if not given, so existing callers that don't pass this keep working
         exactly as before.
+    log_delay : bool, optional
+        Space the integration grid logarithmically in delay time instead of uniformly in cosmic time. Same
+        integration window (delays 0.04 Gyr to min(t_now, 10.04 Gyr)). For a smooth DTD that is steep at short delays
+        (power law) this converges far faster: 2000 log steps beat 10000 uniform ones for beta <= -1.1 (max error
+        3e-5 for beta in [-2.2, -0.6] vs a 400k-step reference). It does NOT help step-function DTDs (prompt fraction,
+        binned), whose error is set by where the step falls between grid points, so those keep the uniform grid.
 
 
     Returns
@@ -235,7 +241,11 @@ def dtd_rate_vec(z_array, dtd_func, args, kwargs, n_steps=10000, csfh_unc=None, 
     # --- 2-D time grid: shape (N, n_steps) ---
     # Row i spans  t_high[i] → t_low[i]  (decreasing in time = increasing in z)
     alpha = np.linspace(0, 1, n_steps)  # (n_steps,)
-    t_grid = t_high[:, None] + alpha[None, :] * (t_low[:, None] - t_high[:, None])
+    if log_delay:
+        d_min, d_max = t_now - t_high, t_now - t_low  # 0.04 Gyr, min(t_now, 10.04 Gyr)
+        t_grid = t_now[:, None] - d_min[:, None] * (d_max / d_min)[:, None] ** alpha[None, :]
+    else:
+        t_grid = t_high[:, None] + alpha[None, :] * (t_low[:, None] - t_high[:, None])
 
     # --- corresponding redshifts  (single vectorised call) ---
     z_grid = fast_z_at_age(t_grid.ravel()).reshape(N, n_steps)
@@ -257,7 +267,8 @@ def dtd_rate_vec(z_array, dtd_func, args, kwargs, n_steps=10000, csfh_unc=None, 
                    # multiply by 1e-9 to convert the Gyr⁻¹ → yr⁻¹ if needed
 
 
-def dtd_rate(dtd_func, kwargs=None, n_steps=10000, csfh_unc=None, csfh_unc_mode="upper", csfr_func=None):
+def dtd_rate(dtd_func, kwargs=None, n_steps=2000, csfh_unc=None, csfh_unc_mode="upper", csfr_func=None,
+             log_delay=True):
     """ Define a wrapper function that allows us to set the DTD function (and the CSFR it's convolved
     with) once and then call that repeatedly during fitting.
 
@@ -265,11 +276,17 @@ def dtd_rate(dtd_func, kwargs=None, n_steps=10000, csfh_unc=None, csfh_unc_mode=
     of the prompt-fraction DTD isn't resolved: the rate came out ~0.6% low at z < 0.4 relative to the converged
     integral, which tilted the rate and biased fits on the prompt sims (fP 0.585 / eta 1.399 from a noiseless fit to
     the sim's own rate file, vs 0.5888 / 1.382 at 10000 steps, truth 0.59 / 1.38). 10000 matches dtd_rate_vec's
-    default, used for the plotted truths. Costs ~0.09 s per call for ~150 redshifts. """
+    default, used for the plotted truths. Costs ~0.09 s per call for ~150 redshifts.
+
+    Since 2026-12-14 the grid is log-spaced in delay (log_delay=True) with n_steps=2000: ~0.016 s per call for 136
+    redshifts (6x faster) and max error 3e-5 for power-law beta in [-2.2, -0.6], better than the uniform 10000-step
+    grid for beta <= -1.1. Only the power-law DTD reaches this wrapper (prompt fraction and binned use LinearDTDRate,
+    which keeps the uniform grid; see dtd_rate_vec's log_delay). Pass log_delay=False, n_steps=10000 for the old
+    behaviour. """
     if kwargs is None:
         kwargs = {}
     return lambda z, args: dtd_rate_vec(z, dtd_func, args, kwargs, n_steps, csfh_unc, csfh_unc_mode,
-                                        csfr_func=csfr_func)
+                                        csfr_func=csfr_func, log_delay=log_delay)
 
 
 class LinearDTDRate:
