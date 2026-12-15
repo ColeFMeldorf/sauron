@@ -199,7 +199,7 @@ def _dt_dz(zprime):
 
 # ── 3. FULLY VECTORISED fP_rate ───────────────────────────────────────────────
 def dtd_rate_vec(z_array, dtd_func, args, kwargs, n_steps=10000, csfh_unc=None, csfh_unc_mode="upper",
-                  csfr_func=None):
+                  csfr_func=None, log_delay=False):
     """ Evaluate fP_rate for every z in z_array simultaneously.
 
     Parameters
@@ -213,6 +213,12 @@ def dtd_rate_vec(z_array, dtd_func, args, kwargs, n_steps=10000, csfh_unc=None, 
         (z, uncertainty=None, uncertainty_mode="upper"), same as csfr_double_power_law. Defaults to
         csfr_double_power_law if not given, so existing callers that don't pass this keep working
         exactly as before.
+    log_delay : bool, optional
+        Space the integration grid logarithmically in delay time instead of uniformly in cosmic time. Same
+        integration window (delays 0.04 Gyr to min(t_now, 10.04 Gyr)). For a smooth DTD that is steep at short delays
+        (power law) this converges far faster: 2000 log steps beat 10000 uniform ones for beta <= -1.1 (max error
+        3e-5 for beta in [-2.2, -0.6] vs a 400k-step reference). It does NOT help step-function DTDs (prompt fraction,
+        binned), whose error is set by where the step falls between grid points, so those keep the uniform grid.
 
 
     Returns
@@ -235,7 +241,11 @@ def dtd_rate_vec(z_array, dtd_func, args, kwargs, n_steps=10000, csfh_unc=None, 
     # --- 2-D time grid: shape (N, n_steps) ---
     # Row i spans  t_high[i] → t_low[i]  (decreasing in time = increasing in z)
     alpha = np.linspace(0, 1, n_steps)  # (n_steps,)
-    t_grid = t_high[:, None] + alpha[None, :] * (t_low[:, None] - t_high[:, None])
+    if log_delay:
+        d_min, d_max = t_now - t_high, t_now - t_low  # 0.04 Gyr, min(t_now, 10.04 Gyr)
+        t_grid = t_now[:, None] - d_min[:, None] * (d_max / d_min)[:, None] ** alpha[None, :]
+    else:
+        t_grid = t_high[:, None] + alpha[None, :] * (t_low[:, None] - t_high[:, None])
 
     # --- corresponding redshifts  (single vectorised call) ---
     z_grid = fast_z_at_age(t_grid.ravel()).reshape(N, n_steps)
@@ -257,13 +267,88 @@ def dtd_rate_vec(z_array, dtd_func, args, kwargs, n_steps=10000, csfh_unc=None, 
                    # multiply by 1e-9 to convert the Gyr⁻¹ → yr⁻¹ if needed
 
 
-def dtd_rate(dtd_func, kwargs=None, n_steps=1000, csfh_unc=None, csfh_unc_mode="upper", csfr_func=None):
+def dtd_rate(dtd_func, kwargs=None, n_steps=2000, csfh_unc=None, csfh_unc_mode="upper", csfr_func=None,
+             log_delay=True):
     """ Define a wrapper function that allows us to set the DTD function (and the CSFR it's convolved
-    with) once and then call that repeatedly during fitting. """
+    with) once and then call that repeatedly during fitting.
+
+    n_steps was 1000 until 2026-12-13. With a uniform 1000-step grid over a 10 Gyr delay window, the 0.5 Gyr step
+    of the prompt-fraction DTD isn't resolved: the rate came out ~0.6% low at z < 0.4 relative to the converged
+    integral, which tilted the rate and biased fits on the prompt sims (fP 0.585 / eta 1.399 from a noiseless fit to
+    the sim's own rate file, vs 0.5888 / 1.382 at 10000 steps, truth 0.59 / 1.38). 10000 matches dtd_rate_vec's
+    default, used for the plotted truths. Costs ~0.09 s per call for ~150 redshifts.
+
+    Since 2026-12-14 the grid is log-spaced in delay (log_delay=True) with n_steps=2000: ~0.016 s per call for 136
+    redshifts (6x faster) and max error 3e-5 for power-law beta in [-2.2, -0.6], better than the uniform 10000-step
+    grid for beta <= -1.1. Only the power-law DTD reaches this wrapper (prompt fraction and binned use LinearDTDRate,
+    which keeps the uniform grid; see dtd_rate_vec's log_delay). Pass log_delay=False, n_steps=10000 for the old
+    behaviour. """
     if kwargs is None:
         kwargs = {}
     return lambda z, args: dtd_rate_vec(z, dtd_func, args, kwargs, n_steps, csfh_unc, csfh_unc_mode,
-                                        csfr_func=csfr_func)
+                                        csfr_func=csfr_func, log_delay=log_delay)
+
+
+class LinearDTDRate:
+    """Fast rate function for a DTD that is linear in its parameters: DTD(t; x) = sum_k c_k(x) * B_k(t).
+
+    Then R(z; x) = sum_k c_k(x) * I_k(z) with I_k(z) = dtd_rate_vec(z, B_k), which depends only on z, the CSFR and the
+    cosmology. The I_k are computed once per distinct z array (cached) with many integration steps, so each call
+    afterwards is a dot product: ~microseconds instead of ~0.1 s, and more accurate than the per-call integral.
+    Same call signature as dtd_rate's wrapper: rate(z, x)."""
+
+    def __init__(self, basis_funcs, coef_func, csfr_func, n_steps=100_000, csfh_unc=None, csfh_unc_mode="upper",
+                 chunk=16, max_cache=32):
+        self.basis_funcs, self.coef_func, self.csfr_func = list(basis_funcs), coef_func, csfr_func
+        self.n_steps, self.csfh_unc, self.csfh_unc_mode = n_steps, csfh_unc, csfh_unc_mode
+        self.chunk, self.max_cache = chunk, max_cache
+        self._cache = {}
+
+    def basis(self, z):
+        """(n_basis, len(z)) basis integrals I_k(z), cached on the exact z values."""
+        z = np.atleast_1d(np.asarray(z, dtype=float))
+        key = (z.shape, z.tobytes())
+        if key not in self._cache:
+            if len(self._cache) >= self.max_cache:
+                self._cache.pop(next(iter(self._cache)))  # drop the oldest entry
+            flat = z.ravel()
+            out = np.empty((len(self.basis_funcs), flat.size))
+            for k, b in enumerate(self.basis_funcs):
+                for s in range(0, flat.size, self.chunk):  # chunk over z: n_steps x len(z) arrays get large
+                    out[k, s:s + self.chunk] = dtd_rate_vec(flat[s:s + self.chunk], b, (), {}, self.n_steps,
+                                                            self.csfh_unc, self.csfh_unc_mode,
+                                                            csfr_func=self.csfr_func)
+            self._cache[key] = out.reshape((len(self.basis_funcs),) + z.shape)
+        return self._cache[key]
+
+    def __call__(self, z, x):
+        I = self.basis(z)
+        c = np.asarray(self.coef_func(x), dtype=float)
+        return np.tensordot(c, I, axes=1)
+
+
+def prompt_fraction_rate(csfr_func, n_steps=100_000, **kwargs):
+    """LinearDTDRate for prompt_fraction_DTD: the prompt plateau and the 1/t tail are the two bases."""
+    bases = [lambda t: np.where((t >= 0.04) & (t < 0.5), 1.0, 0.0),
+             lambda t: np.where(t >= 0.5, 1.0 / np.maximum(t, 0.5), 0.0)]
+
+    def coefs(x):
+        eta_Ia, fP = x
+        return [eta_Ia * fP * PROMPT_FRACTION_K / (1 - fP), eta_Ia]
+
+    return LinearDTDRate(bases, coefs, csfr_func, n_steps=n_steps, **kwargs)
+
+
+def binned_dtd_rate(bins, csfr_func, n_steps=100_000, **kwargs):
+    """LinearDTDRate for binned_DTD: one basis per delay bin, using binned_DTD's own bin-index rule."""
+    bins = np.asarray(bins, dtype=float)
+    n = len(bins) - 1
+
+    def make(k):
+        return lambda t: np.where(np.clip(np.digitize(t, bins) - 1, 0, n - 1) == k, 1.0, 0.0)
+
+    return LinearDTDRate([make(k) for k in range(n)], lambda x: np.asarray(x, dtype=float), csfr_func,
+                         n_steps=n_steps, **kwargs)
 
 
 def arbitrary_DTD(func, t_gyr, args, kwargs):
@@ -288,8 +373,11 @@ def binned_DTD(t_gyr, *vals, bins = np.linspace(0, 5, 11)):
     rate = vals[indices]
     return rate
 
+PROMPT_FRACTION_K = 7.132  # shared by prompt_fraction_DTD and prompt_fraction_rate
+
+
 def prompt_fraction_DTD(t, eta_Ia, fP):
-    K = 7.132
+    K = PROMPT_FRACTION_K
     # t is measured in Gyr
     rate = np.zeros_like(t)
     rate[t < 0.04] = 0
@@ -460,9 +548,13 @@ def calculate_DTD_x0_vals(z_sn_edges, csfr_func_name, tau_edges_Gyr, VSNR):
     logger.debug("tau edges size: " + str(tau_edges_Gyr.shape))
     logger.debug("z_csfr_edges size: " + str(z_csfr_edges.shape))
 
-    A, t_sn_center = build_response_matrix(
-        z_sn_edges, z_csfr_edges, psi_csfr, tau_edges_Gyr
-    )
+    # z_sn_edges is one array of edges, or (combined fit) a list of per-survey edge arrays: then stack each survey's
+    # response matrix in the same order as the concatenated rates in VSNR
+    edges_list = z_sn_edges if isinstance(z_sn_edges, (list, tuple)) and np.ndim(z_sn_edges[0]) == 1 \
+        else [z_sn_edges]
+    A = np.vstack([build_response_matrix(np.asarray(e, dtype=float), z_csfr_edges, psi_csfr, tau_edges_Gyr)[0]
+                   for e in edges_list])
+    VSNR = np.nan_to_num(np.asarray(VSNR, dtype=float))
     recovered_Phi = recover_dtd(VSNR, A, nonnegative=True)
 
     logger.debug("Recovered DTD values (SNe / Msun / Gyr): {}".format(recovered_Phi))

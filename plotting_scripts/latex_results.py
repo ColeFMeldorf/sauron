@@ -315,6 +315,43 @@ def _cut_flow_macros(output_dir):
     return lines
 
 
+# Figure 15 (binned DTD): mean over the prompt realizations, from the summary that fig_14_15_combined writes.
+BINNED_DTD_SUMMARY = "fig_14_15_combined_summary.csv"
+BINNED_DTD_SAMPLES = [("Roman", "Roman"), ("Roman + DES + SDSS", "RomanDESSDSS")]  # (sample in the csv, macro tag)
+BINNED_DTD_BINS = ["Prompt", "Intermediate", "Delayed"]  # in order of delay time
+
+
+def _binned_dtd_macros(output_dir):
+    r"""\BinnedDTD<bin><sample> (value and error) and \BinnedDTD<bin>Pct<sample> (percentage error) for figure 15."""
+    csv_path = pathlib.Path(output_dir) / BINNED_DTD_SUMMARY
+    if not csv_path.exists():
+        print(f"Skipping {BINNED_DTD_SUMMARY} in LaTeX results: file not found")
+        return []
+    df = pd.read_csv(csv_path)
+    df = df[df["figure"] == 15]
+    lines = [f"% Figure 15, binned DTD, from {BINNED_DTD_SUMMARY} (last modified "
+             f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(csv_path)))})",
+             "% Value: mean over the realizations. Error: typical error of ONE realization (median reported stat + sys),",
+             "% not the error on the mean. Pct macros: that error / the value. Units: SNe / Msun / Gyr."]
+    for sample, tag in BINNED_DTD_SAMPLES:
+        rows = df[df["sample"] == sample]
+        if len(rows) != len(BINNED_DTD_BINS):
+            raise ValueError(f"{csv_path}: expected {len(BINNED_DTD_BINS)} delay bins for {sample}, got {len(rows)}")
+        for name, (_, row) in zip(BINNED_DTD_BINS, rows.iterrows()):
+            value, err = float(row["mean"]), float(row["median_reported_error"])
+            if not (np.isfinite(err) and err > 0):
+                raise ValueError(f"{csv_path}: no reported error for {sample}, {row['delay_bin']} Gyr; re-run "
+                                 "fig_14_15_combined")
+            exponent = int(np.floor(np.log10(value)))
+            norm = 10.0**exponent
+            pct = 100 * err / value
+            lines += [f"% {sample}, {name.lower()} bin ({row['delay_bin']} Gyr), {int(row['n_realizations'])} realizations",
+                      f"\\newcommand{{\\BinnedDTD{name}{tag}}}"
+                      f"{{$({value / norm:.2f} \\pm {err / norm:.2f}) \\times 10^{{{exponent}}}$}}",
+                      f"\\newcommand{{\\BinnedDTD{name}Pct{tag}}}{{{pct:.{0 if pct >= 9.95 else 1}f}\\%}}"]
+    return lines + [""]
+
+
 def _archive_previous(path):
     """Keep the previous results file: rename paper_results.txt to paper_results_<YYYY-MM-DD_HHMM>.txt, using
     the time it was written (its modification time). Adds _2, _3, ... if that name is already taken."""
@@ -387,6 +424,8 @@ def write_latex_results(output_dir, sn_counts=None, prob_thresh=0.5, path=None):
             if csv_name in LATEX_TABLE_SOURCES:
                 lines += _csfr_table_macros(df, *LATEX_TABLE_SOURCES[csv_name])
         lines.append("")
+
+    lines += _binned_dtd_macros(output_dir)
 
     _archive_previous(path)
     with open(path, "w") as fh:
