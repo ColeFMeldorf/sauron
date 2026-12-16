@@ -215,22 +215,23 @@ def chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, rate_function, x0=No
 
 #     return chi_squared
 
-def calculate_covariance_matrix_term(sys_func, sys_params, z_bins, *args):
+def calculate_covariance_matrix_term(sys_func, sys_params, z_bins, *args, fiducial=None):
     # Calculate covariance matrix term for a given systematic function and its parameters
     # sys_func should be a function that takes sys_params and returns expected counts
     # args are additional arguments needed for sys_func.
+    # fiducial is the nominal counts that the shifts are measured from. If None, the first entry of sys_params is
+    # taken as the nominal, so only leave it out if that is true.
     logger.info("Calculating Covariance Matrix Term...")
     expected_counts = []
     for i, param in enumerate(sys_params):
         expected_counts.append(sys_func(param, *args))
 
-    for i, E in enumerate(expected_counts):
-        if i == 0:
-            fiducial = E
-            C_ij = np.zeros((len(E), len(E)))
-        else:
-            C_ij_term = np.outer(E - fiducial, E - fiducial) * 1/(len(sys_params)-1)  # Fixed this error
-            C_ij += C_ij_term
+    if fiducial is None:
+        fiducial = expected_counts[0]
+    C_ij = np.zeros((len(fiducial), len(fiducial)))
+    for E in expected_counts:
+        # One of the sys_params is the nominal itself (zero shift), hence the -1.
+        C_ij += np.outer(E - fiducial, E - fiducial) * 1/(len(sys_params)-1)
 
     var = np.diag(C_ij)
     denominator = np.outer(np.sqrt(var), np.sqrt(var))

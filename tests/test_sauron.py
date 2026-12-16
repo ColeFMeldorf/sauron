@@ -1927,11 +1927,42 @@ def test_fitopt_covariance_efficiency_frame(tmp_path):
     assert np.linalg.norm(delta_both) < 0.3 * np.linalg.norm(delta_data_only)
 
 
+def test_covariance_matrix_term_centred_on_fiducial():
+    """Shifts are measured from the fiducial counts, not from the first systematic parameter."""
+    counts = np.array([10.0, 20.0])
+    scales = [0.8, 1.0, 1.2]
+    cov = calculate_covariance_matrix_term(lambda s: s * counts, scales, None, fiducial=counts)
+    np.testing.assert_allclose(cov, np.outer(0.2 * counts, 0.2 * counts))
+
+
+def test_calculate_covariance_after_cuts(tmp_path, monkeypatch):
+    """sauron.py computes each survey's covariance after that survey's cuts."""
+    import sauron
+    calls = []
+    real_cuts, real_cov = sauron_runner.apply_cuts, sauron_runner.calculate_covariance
+
+    def apply_cuts(self, survey, *args, **kwargs):
+        if kwargs.get("datasets") is None and self.datasets is not None:
+            calls.append("subset" if kwargs.get("subset_version") else "cuts")
+        return real_cuts(self, survey, *args, **kwargs)
+
+    def calculate_covariance(self, *args, **kwargs):
+        calls.append("cov")
+        return real_cov(self, *args, **kwargs)
+
+    monkeypatch.setattr(sauron_runner, "apply_cuts", apply_cuts)
+    monkeypatch.setattr(sauron_runner, "calculate_covariance", calculate_covariance)
+    config_path = pathlib.Path(__file__).parent / "test_configs/test_config.yml"
+    monkeypatch.setattr(sys, "argv", ["sauron.py", str(config_path), "-o", str(tmp_path / "out.csv")])
+    sauron.main()
+    assert calls[:3] == ["subset", "cuts", "cov"]
+
+
 def test_fitopt_covariance_in_calculate_covariance(tmp_path, monkeypatch):
     """calculate_covariance adds the fitopt covariance to cov_sys (other terms stubbed out to zero)."""
     import runner as runner_module
     monkeypatch.setattr(runner_module, "calculate_covariance_matrix_term",
-                        lambda func, params, z_bins, *args: np.zeros((len(z_bins) - 1, len(z_bins) - 1)))
+                        lambda func, params, z_bins, *args, **kwargs: np.zeros((len(z_bins) - 1, len(z_bins) - 1)))
     runner = _fitopt_runner(_fitopt_test_config(tmp_path, halve=("DATA_IA",)))
     runner.calculate_covariance(PROB_THRESH=0.5)
     delta = runner.fit_args_dict["fitopt_delta_counts"]["DES"][1]
@@ -1954,7 +1985,7 @@ def test_binned_rate_sys_err(tmp_path, monkeypatch):
     import runner as runner_module
     from scipy.sparse import block_diag
     monkeypatch.setattr(runner_module, "calculate_covariance_matrix_term",
-                        lambda func, params, z_bins, *args: np.zeros((len(z_bins) - 1, len(z_bins) - 1)))
+                        lambda func, params, z_bins, *args, **kwargs: np.zeros((len(z_bins) - 1, len(z_bins) - 1)))
     runner = _fitopt_runner(_fitopt_test_config(tmp_path, halve=("DATA_IA", "DATA_CC")))
     runner.args.marginalize = False
     runner.parse_global_fit_options()

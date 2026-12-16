@@ -52,10 +52,6 @@ def main():
 
     datasets, surveys = runner.unpack_dataframes()
 
-    # Covariance calculations, if requested
-
-    runner.calculate_covariance(PROB_THRESH=PROB_THRESH)
-
     for survey in surveys:
         logging.info(f"Processing survey: {survey} ========================")
         runner.apply_cuts(survey, subset_version=True) # This takes a subset of the data if asked for.
@@ -69,6 +65,10 @@ def main():
             runner.apply_cuts(survey)
 
         runner.calculate_transfer_matrix(survey)
+
+        # Covariance calculations, if requested. These must come after the cuts, so that the systematics are
+        # evaluated on the same events as the fit.
+        runner.calculate_covariance(PROB_THRESH=PROB_THRESH, survey=survey)
         runner.calculate_cut_systematics(survey, uncut_datasets, PROB_THRESH)
 
         n_datasets = runner.fit_args_dict["n_datasets"][survey]

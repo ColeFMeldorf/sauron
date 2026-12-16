@@ -1470,20 +1470,25 @@ class sauron_runner:
         """
         plotting.summary_plot(self, x_zoom=x_zoom)
 
-    def calculate_covariance(self, PROB_THRESH=0.5):
-        """Calculate systematic covariance matrix for each survey.
+    def calculate_covariance(self, PROB_THRESH=0.5, survey=None):
+        """Calculate systematic covariance matrix for each survey. Call this after apply_cuts, since the SCONE
+        threshold and CC normalization terms use self.datasets as they are.
         Inputs
         ------
         PROB_THRESH : float
             Probability threshold for classification, this should be the probability the SN is believed to be IA.
             This is used for varying the prob thresh in the covariance calculation.
+        survey : str, optional
+            Only calculate the covariance for this survey. Default is all surveys.
         """
-        for survey in self.surveys:
+        for survey in (self.surveys if survey is None else [survey]):
             do_sys_cov = getattr(self.args, "sys_cov", None)
             do_sys_cov = False if do_sys_cov is None else do_sys_cov
             if do_sys_cov:
+                # Shifts are measured from the nominal (threshold 0.5, unscaled CC), not from the first grid point.
                 cov_thresh = calculate_covariance_matrix_term(self.calculate_CC_contamination, [0.45, 0.5, 0.55],
-                                                              self.fit_args_dict["z_bins"][survey], 1, survey)
+                                                              self.fit_args_dict["z_bins"][survey], 1, survey,
+                                                              fiducial=self.calculate_CC_contamination(0.5, 1, survey))
 
                 xx = [0.05, 0.16, 0.5, 0.84, 0.95] # 5 values between +/- 2 sigma \
                 X = stats.norm(loc=1, scale=0.2)
@@ -1509,7 +1514,9 @@ class sauron_runner:
                 cov_rate_norm = calculate_covariance_matrix_term(rescale_CC_for_cov, rescale_vals,
                                                                  self.fit_args_dict["z_bins"][survey], PROB_THRESH,
                                                                  1, survey, self.datasets,
-                                                                 self.fit_args_dict["z_bins"][survey], False)
+                                                                 self.fit_args_dict["z_bins"][survey], False,
+                                                                 fiducial=self.calculate_CC_contamination(
+                                                                     PROB_THRESH, 1, survey))
                 # Hard coding index to one needs to change. TODO: Refactor to avoid hardcoded index value
                 #  (currently set to 1). This function should not need index at all.
                 cov_sys = cov_thresh + cov_rate_norm

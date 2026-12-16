@@ -267,7 +267,7 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
 
     plt.subplots_adjust(wspace = 0.4)
     #plt.tight_layout()
-    plt.suptitle("DES Photometric Redshift Performance Compared to Simulation", y = 1.02)
+    plt.suptitle(f"{survey} Photometric Redshift Performance Compared to Simulation", y = 1.02)
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     plt.savefig(generated_figures_dir / f"photometric_redshift_performance_{survey}.png", bbox_inches='tight')
 
