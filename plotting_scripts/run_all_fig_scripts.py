@@ -163,6 +163,18 @@ def load_dataframes_and_cut(config_file, survey, base_path_sim):
     return sim_df, data_df
 
 
+def decontaminated_ia_counts(runner, prob_thresh, index, survey):
+    """calculate_CC_contamination counts, corrected for the simulated Ia lost to the P_Ia cut.
+
+    calculate_CC_contamination returns the number of Ia that pass the cut (the fit puts the lost ones in eff_ij).
+    These figures compare with all true Ia, so divide by the simulated pass fraction per observed-z bin."""
+    z_bins = runner.fit_args_dict["z_bins"][survey]
+    sim_ia = runner.datasets[f"{survey}_SIM_IA"]
+    n_all, n_pass = sim_ia.z_counts(z_bins), sim_ia.z_counts(z_bins, prob_thresh=prob_thresh)
+    n_calc = np.asarray(runner.calculate_CC_contamination(prob_thresh, index, survey, debug=False), dtype=float)
+    return n_calc * np.divide(n_all, n_pass, out=np.ones_like(n_all), where=n_pass > 0)
+
+
 def run_decontamination(config_path, survey):
     LaurenNicePlots()
     args = SimpleNamespace()
@@ -182,7 +194,7 @@ def run_decontamination(config_path, survey):
     for i in range(50):
         index = i+1
         runner.fit_args_dict["z_bins"][survey] = runner.z_bins
-        n_calc = runner.calculate_CC_contamination(PROB_THRESH, index, survey, debug=False)
+        n_calc = decontaminated_ia_counts(runner, PROB_THRESH, index, survey)
 
         n_true = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(runner.z_bins)
         residual = n_true - n_calc
@@ -949,7 +961,7 @@ def cc_decontamination_residuals(config_path, survey, prob_thresh=0.5, apply_cut
     all_ncalc = np.empty((n_datasets, len(z_bins) - 1))
     for i in range(n_datasets):
         index = i + 1
-        all_ncalc[i, :] = runner.calculate_CC_contamination(prob_thresh, index, survey, debug=False)
+        all_ncalc[i, :] = decontaminated_ia_counts(runner, prob_thresh, index, survey)
         all_ntrue[i, :] = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(z_bins)
 
     mean_res = np.mean(all_ntrue - all_ncalc, axis=0)
@@ -1567,8 +1579,9 @@ def spec_confirmed_decontamination(config_path, prob_thresh=0.5):
         z_bins = runner.fit_args_dict["z_bins"][survey]
         is_ia = data.df[SPEC_TYPE_COL].isin(ia_vals)
 
-        # The decontamination step itself (CC cut + bias correction), exactly as sauron runs it.
-        n_pred = np.asarray(runner.calculate_CC_contamination(prob_thresh, index, survey), dtype=float)
+        # The decontamination step itself (CC cut + bias correction) as sauron runs it, plus the simulated Ia
+        # efficiency of the P_Ia cut, which sauron has in eff_ij.
+        n_pred = decontaminated_ia_counts(runner, prob_thresh, index, survey)
 
         # Pieces for bookkeeping.
         n_true = _masked_z_counts(data, is_ia, z_bins)
@@ -1580,7 +1593,7 @@ def spec_confirmed_decontamination(config_path, prob_thresh=0.5):
             runner.datasets[f"{survey}_SIM_IA"].z_counts(z_bins)
         bias = np.nan_to_num(bias, nan=1.0, posinf=1.0, neginf=1.0)
         if not np.allclose(n_scone / bias, n_pred):
-            print(f"WARNING: {survey} n_scone / bias_correction does not reproduce calculate_CC_contamination; "
+            print(f"WARNING: {survey} n_scone / bias_correction does not reproduce decontaminated_ia_counts; "
                   "the table below may not match the method sauron used.")
 
         table = pd.DataFrame({

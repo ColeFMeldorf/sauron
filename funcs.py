@@ -239,6 +239,14 @@ def calculate_covariance_matrix_term(sys_func, sys_params, z_bins, *args):
     return C_ij
 
 
+def scone_bias_correction(n_sim_ia_pass, n_sim_all_pass):
+    """B_i = N_i(simulated true Ia | P_Ia > thresh) / N_i(all simulated SNe | P_Ia > thresh), per observed-z bin: the
+    factor that multiplies the data counts passing the P_Ia cut. 1 in bins where no simulated SNe pass."""
+    n_sim_ia_pass = np.asarray(n_sim_ia_pass, dtype=float)
+    n_sim_all_pass = np.asarray(n_sim_all_pass, dtype=float)
+    return np.divide(n_sim_ia_pass, n_sim_all_pass, out=np.ones_like(n_sim_all_pass), where=n_sim_all_pass > 0)
+
+
 def rescale_CC_for_cov(rescale_vals_and_seeds, PROB_THRESH, index, survey, datasets, z_bins, cheat):
     if cheat:
         datasets[f"{survey}_DATA_ALL_{index}"] = datasets[f"{survey}_DATA_IA_{index}"]
@@ -271,9 +279,7 @@ def rescale_CC_for_cov(rescale_vals_and_seeds, PROB_THRESH, index, survey, datas
                                           statistic="count", bins=z_bins)[0]
         # Finally do the bias correction as in CC decontam in the main analysis.
         n_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, prob_thresh=PROB_THRESH)
-        bias_correction = datasets[f"{survey}_SIM_IA"].z_counts(z_bins) / temp_sim_all_cut_counts
-        bias_correction = np.nan_to_num(bias_correction, nan=1.0, posinf=1.0, neginf=1.0)
-        n_data *= bias_correction
+        n_data *= scone_bias_correction(sim_IA.z_counts(z_bins, prob_thresh=PROB_THRESH), temp_sim_all_cut_counts)
 
     return n_data
 

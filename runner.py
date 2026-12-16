@@ -19,7 +19,7 @@ from astropy.cosmology import LambdaCDM
 # Sauron modules
 from config_loader import load_config
 from funcs import (power_law, turnover_power_law, calculate_covariance_matrix_term, rescale_CC_for_cov,
-                   calculate_null_counts, chi2, turnover_power_law_forced_cty, bin_averaged_rate,
+                   scone_bias_correction, calculate_null_counts, chi2, turnover_power_law_forced_cty, bin_averaged_rate,
                    non_parametric_histogram, binned_rate_denominator, predict_counts,
                    calc_var_predict)  # calc_var_predict: experimental denom covariance, may be removed
 import plotting
@@ -855,12 +855,20 @@ class sauron_runner:
         self.final_counts["combined"] = {}
 
 
-    def calculate_transfer_matrix(self, survey, datasets=None, store=True):
+    def _uses_scone_cut(self, survey, datasets):
+        """Whether the data counts get the P_Ia cut and bias correction (see calculate_CC_contamination). If not
+        (--cheat_cc, or no simulated CC), the transfer matrix must not have the P_Ia cut either."""
+        return not getattr(self.args, "cheat_cc", False) and datasets.get(f"{survey}_DUMP_CC") is not None
+
+    def calculate_transfer_matrix(self, survey, datasets=None, store=True, PROB_THRESH=0.5):
         """Calculate the transfer matrix, epsilon_ij, for a given survey.
 
-        eff_ij[i, j] is the fraction of events generated in true-z bin i that are selected in observed-z bin j
-        (n_bins x n_bins). Selected events with a true z outside z_bins are added to the first or last true-z row,
-        i.e. they are assumed to follow the rate of the edge bin.
+        eff_ij[i, j] is the fraction of SNe Ia generated in true-z bin i that are selected in observed-z bin j and
+        classified as Ia (P_Ia > PROB_THRESH) (n_bins x n_bins). The bias correction in calculate_CC_contamination
+        only removes contaminants, so the true Ia lost to the P_Ia cut are accounted for here; both must use the same
+        PROB_THRESH. The P_Ia cut is left out when the data don't get it (see _uses_scone_cut). Selected events with a
+        true z outside z_bins are added to the first or last true-z row, i.e. they are assumed to follow the rate of
+        the edge bin.
 
         Inputs
         ------
@@ -870,7 +878,9 @@ class sauron_runner:
             Datasets to use. Defaults to self.datasets.
         store : bool
             If False, just return eff_ij without saving it to fit_args_dict or plotting. Used by
-            calculate_cut_systematics."""
+            calculate_cut_systematics.
+        PROB_THRESH : float
+            P_Ia threshold, the same as given to calculate_CC_contamination."""
         datasets = self.datasets if datasets is None else datasets
         dump = datasets[f"{survey}_DUMP_IA"]
         sim = datasets[f"{survey}_SIM_IA"]
@@ -878,6 +888,8 @@ class sauron_runner:
 
         logging.info(f"Using true col: {sim.true_z_col} and recovered col: {sim.z_col}")
         simulated_events = sim.df
+        if self._uses_scone_cut(survey, datasets):
+            simulated_events = simulated_events[sim.prob_scone() > PROB_THRESH]
         sim_z_col = sim.z_col
         true_z_col = sim.true_z_col
 
@@ -1348,7 +1360,12 @@ class sauron_runner:
         output_df.to_csv(output_path, index=False)
 
     def calculate_CC_contamination(self, PROB_THRESH, index, survey, datasets=None, debug=False, method="Lasker"):
-        """Calculate CC contamination for a given survey and dataset index.
+        """Decontaminated data counts per observed-z bin for a given survey and dataset index.
+
+        Returns N_final = B * N(data, P_Ia > PROB_THRESH), where the bias correction
+            B = N(simulated true Ia, P_Ia > PROB_THRESH) / N(all simulated SNe, P_Ia > PROB_THRESH)
+        is the simulated purity of the sample. N_final is therefore the number of SNe Ia that pass the P_Ia cut, not
+        of all SNe Ia: the Ia lost to the cut are accounted for in calculate_transfer_matrix.
 
         Inputs
         ------
@@ -1366,15 +1383,14 @@ class sauron_runner:
         z_bins = self.fit_args_dict["z_bins"][survey]
         cheat = self.args.cheat_cc
         method = "scone_cut"
-        if not cheat and datasets.get(f"{survey}_DUMP_CC") is not None:
+        if self._uses_scone_cut(survey, datasets):
             if method == "scone_cut":
                 logger.debug(f"Total counts without scone cut: {np.sum(datasets[f'{survey}_DATA_ALL_{index}'].z_counts(z_bins))}")
                 n_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, prob_thresh=PROB_THRESH)
                 logger.debug(f"Total n_data before bias correction using scone cut: {n_data}")
-                bias_correction = datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=PROB_THRESH) / \
-                                    datasets[f"{survey}_SIM_IA"].z_counts(z_bins)
-                bias_correction = np.nan_to_num(bias_correction, nan=1.0, posinf=1.0, neginf=1.0)
-                n_data /= bias_correction
+                n_data *= scone_bias_correction(
+                    datasets[f"{survey}_SIM_IA"].z_counts(z_bins, prob_thresh=PROB_THRESH),
+                    datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=PROB_THRESH))
                 logger.debug(f"Total n_data after bias correction using scone cut: {n_data}")
                 if debug:
                     plotting.plot_scone_decontamination(datasets, survey, index, z_bins, PROB_THRESH, n_data)
@@ -1400,6 +1416,20 @@ class sauron_runner:
             n_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins)
 
         return n_data
+
+    def _counts_at_threshold(self, thresh, index, survey, PROB_THRESH):
+        """Decontaminated counts using the P_Ia threshold thresh, for the threshold systematic.
+
+        Those are the Ia passing thresh, while eff_ij is for Ia passing PROB_THRESH, so scale them by the ratio of the
+        simulated Ia passing each. Otherwise the change in Ia efficiency would be counted as a systematic."""
+        n = self.calculate_CC_contamination(thresh, index, survey)
+        if not self._uses_scone_cut(survey, self.datasets):
+            return n
+        z_bins = self.fit_args_dict["z_bins"][survey]
+        sim_ia = self.datasets[f"{survey}_SIM_IA"]
+        n_nominal = sim_ia.z_counts(z_bins, prob_thresh=PROB_THRESH)
+        n_thresh = sim_ia.z_counts(z_bins, prob_thresh=thresh)
+        return n * np.divide(n_nominal, n_thresh, out=np.ones_like(n_nominal), where=n_thresh > 0)
 
     def generate_chi2_map(self, survey, index, n_samples=50, extent=[1.4, 2.0, 2.0e-5, 2.6e-5], csfr = None):
         """Generate an array of chi2 values over a grid of alpha and beta values for a given survey.
@@ -1482,8 +1512,9 @@ class sauron_runner:
             do_sys_cov = getattr(self.args, "sys_cov", None)
             do_sys_cov = False if do_sys_cov is None else do_sys_cov
             if do_sys_cov:
-                cov_thresh = calculate_covariance_matrix_term(self.calculate_CC_contamination, [0.45, 0.5, 0.55],
-                                                              self.fit_args_dict["z_bins"][survey], 1, survey)
+                cov_thresh = calculate_covariance_matrix_term(self._counts_at_threshold, [0.45, 0.5, 0.55],
+                                                              self.fit_args_dict["z_bins"][survey], 1, survey,
+                                                              PROB_THRESH)
 
                 xx = [0.05, 0.16, 0.5, 0.84, 0.95] # 5 values between +/- 2 sigma \
                 X = stats.norm(loc=1, scale=0.2)
@@ -1600,7 +1631,7 @@ class sauron_runner:
             tmp = {k: copy.copy(v) for k, v in uncut_datasets.items()}
             self.apply_cuts(survey, datasets=tmp, cuts=cuts)
             n_v = np.asarray(self.calculate_CC_contamination(PROB_THRESH, index, survey, datasets=tmp), dtype=float)
-            eff_v = self.calculate_transfer_matrix(survey, datasets=tmp, store=False)
+            eff_v = self.calculate_transfer_matrix(survey, datasets=tmp, store=False, PROB_THRESH=PROB_THRESH)
             P_v = predict_counts(N_gen, eff_v, 1.0, 1.0)
 
             bad = P_v <= 0
@@ -1681,7 +1712,7 @@ class sauron_runner:
             if not getattr(self.args, "skip_cuts", False):
                 self.apply_cuts(survey)
             N_gen = self.datasets[f"{survey}_DUMP_IA"].z_counts(z_bins)  # As in get_counts
-            eff_ij = self.calculate_transfer_matrix(survey)
+            eff_ij = self.calculate_transfer_matrix(survey, PROB_THRESH=PROB_THRESH)
             n_data = [self.calculate_CC_contamination(PROB_THRESH, index, survey, datasets=self.datasets)
                       for index in range(1, n_datasets + 1)]
             D = binned_rate_denominator(self._null_counts(survey, N_gen), N_gen, eff_ij,

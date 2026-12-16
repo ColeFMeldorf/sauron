@@ -1,0 +1,10 @@
+Sauron change tracker
+One entry per major branch merge, newest first.
+
+2026-12-16  (branch: match_rick_B)
+The efficiency matrix eff_ij now counts only simulated SNe Ia with P_Ia > 0.5 (the --prob_thresh value) in its
+numerator, and the bias correction is now B = N(simulated true Ia | P_Ia > 0.5) / N(all simulated SNe | P_Ia > 0.5),
+multiplied onto the data, as defined in the paper. Binned rates are unchanged, but fits shift slightly (combined
+DES+SDSS power law: beta 2.1034 -> 2.1024, beta error 0.1833 -> 0.1835) because eff_ij now tracks how the P_Ia pass
+fraction varies with true redshift and the Poisson variance uses only the SNe Ia that pass the cut. The threshold
+systematic was adjusted to match, and 10 regression references were regenerated.
