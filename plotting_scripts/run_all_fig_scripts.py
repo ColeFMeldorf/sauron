@@ -1,5 +1,6 @@
 import copy
 import glob
+import io
 import os
 import re
 import pathlib
@@ -9,6 +10,8 @@ import numpy as np
 import yaml
 import pandas as pd
 from matplotlib import pyplot as plt
+from matplotlib.figure import Figure
+from PIL import Image
 import time
 from tests.test_sauron import sauron_coverage_scatterplot
 from plotting import LaurenNicePlots
@@ -59,6 +62,29 @@ HOURGLASS_PROMPT_WITHSYS20_BINNED_CONFIG = \
     "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_withsys20_binned.yml"
 
 FIG_OUTPUT_DIR = "generated_figures_fresh"
+RASTER_DPI = 400  # resolution of the paper figures (all saved as rasterized PDFs)
+
+
+def png_to_pdf(png, pdf_path):
+    """Write a PNG (path or file object) as a one-page PDF holding only that image, pixel for pixel (lossless),
+    at the PNG's physical size."""
+    with Image.open(png) as im:
+        dpi = round(im.info["dpi"][0])  # PNG stores it per metre, so 400 reads back as 399.9992
+        pixels = np.asarray(im.convert("RGB"))
+    height, width = pixels.shape[:2]
+    os.makedirs(os.path.dirname(pdf_path), exist_ok=True)
+    page = Figure(figsize=(width / dpi, height / dpi), dpi=dpi)
+    page.figimage(pixels)
+    page.savefig(pdf_path, format="pdf", dpi=dpi)
+
+
+def save_raster_pdf(fig, pdf_path, **savefig_kwargs):
+    """Save a figure as a fully rasterized PDF (text included) at RASTER_DPI."""
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=RASTER_DPI, **savefig_kwargs)
+    buf.seek(0)
+    png_to_pdf(buf, pdf_path)
+
 
 def get_function_name():
     return sys._getframe(2).f_code.co_name
@@ -72,18 +98,15 @@ def fetch_from_path_and_check_new(path, starttime, caller):
         raise RuntimeError(f"File is not new: {path}")
     else:
         print(f"Fetching {path}")
-    # move to ./generated_figures
-    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
-    os.makedirs(generated_figures_dir, exist_ok=True)
-    new_path = generated_figures_dir / os.path.basename(path)
-    # Check that the new path isn't already existing
-    if "summary_plot.png" in str(new_path):
-        new_path = str(new_path).split(".png")[0] + "_" + caller + ".png"
-        print(f"That path exists! Using {new_path} instead")
-
-    os.rename(path, new_path)
-    path = new_path
-    return path
+    # convert sauron's PNG to a PDF in FIG_OUTPUT_DIR, and remove the PNG
+    name = pathlib.Path(path).stem
+    if name == "summary_plot":  # every sauron run writes this name, so add the figure's
+        name += "_" + caller
+    new_path = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / f"{name}.pdf"
+    png_to_pdf(path, new_path)
+    os.remove(path)
+    print(f"Saved {new_path}")
+    return new_path
 
 
 def run_a_cmd(config_path, files_to_get, extra_args=()):
@@ -97,8 +120,12 @@ def run_a_cmd(config_path, files_to_get, extra_args=()):
     # Show sauron's output live and also save it to OUTPUT_DIR/<caller>.log; latex_results reads the
     # cut-flow table that sauron logs from there.
     log_path = OUTPUT_DIR / f"{caller}.log"
+    # sauron saves its own PNGs; this matplotlibrc makes it render them at RASTER_DPI
+    rc_path = (OUTPUT_DIR / "matplotlibrc").resolve()
+    rc_path.write_text(f"savefig.dpi: {RASTER_DPI}\n")
+    env = {**os.environ, "MATPLOTLIBRC": str(rc_path)}
     with open(log_path, "w") as log_fh:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
         for line in proc.stdout:
             sys.stdout.write(line)
             log_fh.write(line)
@@ -279,9 +306,9 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
 
     plt.subplots_adjust(wspace = 0.4)
     #plt.tight_layout()
-    plt.suptitle("DES Photometric Redshift Performance Compared to Simulation", y = 1.02)
+    plt.suptitle(f"{survey} Photometric Redshift Performance Compared to Simulation", y = 1.02)
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
-    plt.savefig(generated_figures_dir / f"photometric_redshift_performance_{survey}.png", bbox_inches='tight')
+    save_raster_pdf(plt.gcf(), generated_figures_dir / f"photometric_redshift_performance_{survey}.pdf", bbox_inches='tight')
 
 
 def fetch_binned_rate_data(starttime):
@@ -342,7 +369,7 @@ def binned_rate_plot(starttime):
 
     plt.title("Binned Volumetric Rate Comparison between SDSS and DES", fontsize = 16, y=1.08)
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
-    plt.savefig(generated_figures_dir / "binned_rate_comparison.png")
+    save_raster_pdf(plt.gcf(), generated_figures_dir / "binned_rate_comparison.pdf")
 
 
 def turnover_power_law(z, x, z_turn=1):
@@ -442,7 +469,7 @@ def binned_rate_hourglass(df, z_bins=None, tag="", n_drop_high=0, show_predicted
     plt.suptitle("Roman Forecast vs. S20 Data Compendium ", fontsize = 16)
     plt.tight_layout()
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
-    plt.savefig(generated_figures_dir / f"roman_forecast_vs_s20_data_compendium{tag}.png")
+    save_raster_pdf(plt.gcf(), generated_figures_dir / f"roman_forecast_vs_s20_data_compendium{tag}.pdf")
 
 
 from dtd_functions import (csfr_double_power_law_uncorrected, build_response_matrix, recover_dtd,
@@ -641,8 +668,8 @@ def binned_dtd_plot(df, config_path=HOURGLASS_PROMPT_FAST1_BINNED_CONFIG, realiz
 
     plt.legend(fontsize=6, loc="lower left")
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
-    plt.savefig(generated_figures_dir / "roman_forecast_binned_dtd.png", bbox_inches="tight")
-    print("saved to", generated_figures_dir / "roman_forecast_binned_dtd.png")
+    save_raster_pdf(plt.gcf(), generated_figures_dir / "roman_forecast_binned_dtd.pdf", bbox_inches="tight")
+    print("saved to", generated_figures_dir / "roman_forecast_binned_dtd.pdf")
 
 
 def _realization_labels(data_glob, n_rows):
@@ -733,8 +760,8 @@ def realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=
     ax15.legend(fontsize=7, loc="lower right")
 
     fig.tight_layout()
-    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "realizations_fig14_fig15.png"
-    fig.savefig(outpath, bbox_inches="tight")
+    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "realizations_fig14_fig15.pdf"
+    save_raster_pdf(fig, outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
     return outpath
@@ -916,8 +943,8 @@ def fig_3_point_5(prob_thresh=0.5, config_path=SDSS_PLUS_DES_RATE_CONFIG, tag=""
 
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
-    outname = generated_figures_dir / f"data_vs_sim_DES_SDSS{tag}.png"
-    plt.savefig(outname)
+    outname = generated_figures_dir / f"data_vs_sim_DES_SDSS{tag}.pdf"
+    save_raster_pdf(plt.gcf(), outname)
     plt.close()
     print(f"Saved {outname}")
 
@@ -1003,8 +1030,8 @@ def cc_decontamination_plot(config_path=SDSS_PLUS_DES_COVERAGE_CONFIG, prob_thre
 
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
-    outname = generated_figures_dir / "cc_decontamination_accuracy.png"
-    plt.savefig(outname)
+    outname = generated_figures_dir / "cc_decontamination_accuracy.pdf"
+    save_raster_pdf(plt.gcf(), outname)
     plt.close()
     pd.concat(rows, ignore_index=True).to_csv(OUTPUT_DIR / "cc_decontamination_accuracy.csv", index=False)
     print(f"Saved {outname}")
@@ -1025,8 +1052,9 @@ def fig_4_and_6():
 
     df = pd.read_csv(outpath)
     df = df[df["survey"].str.contains("combined")]
-    sauron_coverage_scatterplot(df,
-    outpath=generated_figures_dir / "test_coverage_sys_scatter_SDSS_plus_DES.png")
+    sauron_coverage_scatterplot(df, outpath=io.BytesIO())  # discard its own PNG; the figure stays open
+    save_raster_pdf(plt.gcf(), generated_figures_dir / "test_coverage_sys_scatter_SDSS_plus_DES.pdf",
+                    bbox_inches="tight")
 
     cc_decontamination_plot(SDSS_PLUS_DES_COVERAGE_CONFIG)
 
@@ -1199,8 +1227,8 @@ def withsys20_realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_
     ax15.legend(fontsize=6, loc="lower right")
 
     fig.tight_layout()
-    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "realizations_fig14_fig15_withsys20.png"
-    fig.savefig(outpath, bbox_inches="tight")
+    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "realizations_fig14_fig15_withsys20.pdf"
+    save_raster_pdf(fig, outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
 
@@ -1342,8 +1370,8 @@ def fig_14_combined_plot(df14, eta_true=1.38e-4, fP_true=0.59):
     ax.set_ylim(y_lo - 0.1 * (y_hi - y_lo), y_hi)  # room for the legend below the error bars
     ax.legend(handles=handles + _error_key_handles() + [ellipse_key], fontsize=6, loc="lower left")
     fig.tight_layout()
-    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "fig14_roman_vs_combined.png"
-    fig.savefig(outpath, bbox_inches="tight")
+    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "fig14_roman_vs_combined.pdf"
+    save_raster_pdf(fig, outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
     return pd.DataFrame(summary)
@@ -1478,8 +1506,8 @@ def fig_15_combined_plot(df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=(0.
         axr.axvline(e, color="0.85", lw=0.6, zorder=0)
     axr.set_xlabel("Delay time (Gyr)")
     axr.set_ylabel("Residual from\ntruth [%]")
-    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "fig15_roman_vs_combined.png"
-    fig.savefig(outpath, bbox_inches="tight")
+    outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "fig15_roman_vs_combined.pdf"
+    save_raster_pdf(fig, outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
     return pd.DataFrame(summary)
@@ -1659,8 +1687,8 @@ def figure_XX(prob_thresh=0.5):
 
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
-    outname = generated_figures_dir / "spec_confirmed_CC_decontamination.png"
-    plt.savefig(outname)
+    outname = generated_figures_dir / "spec_confirmed_CC_decontamination.pdf"
+    save_raster_pdf(plt.gcf(), outname)
     plt.close()
     for survey in surveys:
         results[survey]["table"].to_csv(OUTPUT_DIR / f"spec_confirmed_CC_decontamination_{survey}.csv", index=False)
