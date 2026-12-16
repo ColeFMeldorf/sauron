@@ -68,7 +68,7 @@ def main():
         if not args.skip_cuts:
             runner.apply_cuts(survey)
 
-        runner.calculate_transfer_matrix(survey)
+        runner.calculate_transfer_matrix(survey, PROB_THRESH=PROB_THRESH)
         runner.calculate_cut_systematics(survey, uncut_datasets, PROB_THRESH)
 
         n_datasets = runner.fit_args_dict["n_datasets"][survey]

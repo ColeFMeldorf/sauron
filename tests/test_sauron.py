@@ -297,8 +297,9 @@ def test_calc_cov_term():
     datasets, surveys = runner.unpack_dataframes()
     survey = "DES"
     runner.z_bins = np.arange(0, 1.4, 0.1)
-    cov_mat = calculate_covariance_matrix_term(runner.calculate_CC_contamination, [0.45, 0.5, 0.55], runner.z_bins, 1,
-                                               survey)
+    # As in runner.calculate_covariance, with nominal threshold 0.5
+    cov_mat = calculate_covariance_matrix_term(runner._counts_at_threshold, [0.45, 0.5, 0.55], runner.z_bins, 1,
+                                               survey, 0.5)
 
     regression_cov = np.load(pathlib.Path(__file__).parent / "test_regression/test_cov_term.npy")
 
@@ -526,6 +527,7 @@ def test_chi():
     survey = "DES"
     index = 1
     N_gen = datasets[f"{survey}_DUMP_IA"].z_counts(runner.z_bins)
+    args.cheat_cc = True  # n_data below is all true Ia with no P_Ia cut, so eff_ij must not have the cut either
     eff_ij = runner.calculate_transfer_matrix(survey)
     f_norm = np.sum(datasets[f"{survey}_DATA_IA_{index}"].z_counts(runner.z_bins)) / \
         np.sum(datasets[f"{survey}_SIM_IA"].z_counts(runner.z_bins))
@@ -859,7 +861,8 @@ def test_cc_decontam():
         runner.fit_args_dict["z_bins"][survey] = runner.z_bins
         n_calc = runner.calculate_CC_contamination(PROB_THRESH, index, survey, debug=False)
 
-        n_true = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(runner.z_bins)
+        # Decontaminated counts are the Ia that pass the P_Ia cut; eff_ij accounts for the ones that don't
+        n_true = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(runner.z_bins, prob_thresh=PROB_THRESH)
         residual = n_true - n_calc
         pull = residual / np.sqrt(n_true)
         logger.debug(f"n_true: {n_true}")
@@ -953,7 +956,8 @@ def test_cc_decontam_small():
         runner.fit_args_dict["z_bins"][survey] = runner.z_bins
         n_calc = runner.calculate_CC_contamination(PROB_THRESH, index, survey, debug=False)
 
-        n_true = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(runner.z_bins)
+        # Decontaminated counts are the Ia that pass the P_Ia cut; eff_ij accounts for the ones that don't
+        n_true = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(runner.z_bins, prob_thresh=PROB_THRESH)
         n_CC = runner.datasets[f"{survey}_DATA_CC_{index}"].z_counts(runner.z_bins)
         residual = n_true - n_calc
         pull = residual / np.sqrt(n_true)
@@ -1181,7 +1185,8 @@ def test_cc_decontam_SDSS():
         args.cheat_cc = False
         n_calc = runner.calculate_CC_contamination(PROB_THRESH, index, survey, debug=False)
 
-        n_true = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(runner.z_bins)
+        # Decontaminated counts are the Ia that pass the P_Ia cut; eff_ij accounts for the ones that don't
+        n_true = runner.datasets[f"{survey}_DATA_IA_{index}"].z_counts(runner.z_bins, prob_thresh=PROB_THRESH)
         residual = n_true - n_calc
         pull = residual / np.sqrt(n_true)
 
@@ -1982,6 +1987,31 @@ def test_binned_rate_sys_err(tmp_path, monkeypatch):
 # ----------------------------------------------------------------------------------------------------
 # Cut systematics (CUT_SYSTEMATICS / calculate_cut_systematics)
 # ----------------------------------------------------------------------------------------------------
+
+def test_pia_cut_in_effij_matches_bias_correction():
+    """The P_Ia cut's Ia losses are in eff_ij and the bias correction is the simulated purity. Data / prediction at
+    the simulated rate must equal the older form: bias correction N(all, pass) / N(Ia), and all Ia in eff_ij."""
+    runner = _fitopt_runner(pathlib.Path(__file__).parent / "test_configs/test_config_5pz.yml")
+    survey, thresh = "DES", 0.5
+    runner.get_counts(survey)
+    runner.apply_cuts(survey)
+    z_bins = runner.fit_args_dict["z_bins"][survey]
+    sim_ia, sim_all = runner.datasets[f"{survey}_SIM_IA"], runner.datasets[f"{survey}_SIM_ALL"]
+    data = runner.datasets[f"{survey}_DATA_ALL_1"].z_counts(z_bins, prob_thresh=thresh)
+    ia_all, ia_pass = sim_ia.z_counts(z_bins), sim_ia.z_counts(z_bins, prob_thresh=thresh)
+    all_pass = sim_all.z_counts(z_bins, prob_thresh=thresh)
+    assert np.any(ia_pass < ia_all), "The P_Ia cut should remove some simulated Ia."
+
+    n_data = runner.calculate_CC_contamination(thresh, 1, survey)
+    np.testing.assert_allclose(n_data, data * ia_pass / all_pass)
+
+    # N_gen @ eff_ij = simulated Ia passing the cut in each observed bin, times the area fraction
+    N_gen, area_frac = runner.fit_args_dict["N_gen"][survey], runner.fit_args_dict["area_frac"][survey]
+    predicted = N_gen @ runner.calculate_transfer_matrix(survey, PROB_THRESH=thresh)
+    np.testing.assert_allclose(predicted, ia_pass * area_frac)
+    old_n_data, old_predicted = data * ia_all / all_pass, ia_all * area_frac
+    np.testing.assert_allclose(n_data / predicted, old_n_data / old_predicted)
+
 
 def test_cut_systematics_covariance(tmp_path):
     """CUT_SYSTEMATICS variants add sum_v outer(Delta_v, Delta_v) to cov_sys, where Delta_v is the variant's
