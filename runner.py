@@ -19,7 +19,8 @@ from astropy.cosmology import LambdaCDM
 # Sauron modules
 from config_loader import load_config
 from funcs import (power_law, turnover_power_law, calculate_covariance_matrix_term, rescale_CC_for_cov,
-                   scone_bias_correction, calculate_null_counts, chi2, turnover_power_law_forced_cty, bin_averaged_rate,
+                   scone_bias_correction, p_ia_histogram, kappa_per_z_bin, BIAS_CORRECTION_METHODS,
+                   calculate_null_counts, chi2, turnover_power_law_forced_cty, bin_averaged_rate,
                    non_parametric_histogram, binned_rate_denominator, predict_counts,
                    calc_var_predict)  # calc_var_predict: experimental denom covariance, may be removed
 import plotting
@@ -228,6 +229,7 @@ class sauron_runner:
         self.fit_args_dict["systematic_fitopts"] = {}
         self.fit_args_dict["fitopt_paths"] = {}
         self.fit_args_dict["fitopt_delta_counts"] = {}
+        self.fit_args_dict["sys_deltas"] = {}  # {survey: {systematic: DataFrame}}, see _record_sys_deltas
         self.results = {}
         self.final_counts = {}
         # CSFR bookkeeping. Stays at these defaults ("no CSFR") unless a DTD is specified in
@@ -855,6 +857,26 @@ class sauron_runner:
         self.final_counts["combined"] = {}
 
 
+    @property
+    def bias_correction(self):
+        """How the CC contamination is corrected: FIT_OPTIONS: BIAS_CORRECTION in the config, one of
+        BIAS_CORRECTION_METHODS ("kappa", the default, or "sim_purity"). Applies to all surveys."""
+        method = (self.config.get("FIT_OPTIONS") or {}).get("BIAS_CORRECTION") or BIAS_CORRECTION_METHODS[0]
+        if method not in BIAS_CORRECTION_METHODS:
+            raise ValueError(f"Unknown BIAS_CORRECTION '{method}' in FIT_OPTIONS. Choose from {BIAS_CORRECTION_METHODS}.")
+        return method
+
+    def _fit_kappa(self, survey, index, datasets):
+        """kappa per observed-z bin: the factor that scales the simulated CC so that the simulated P_Ia distribution
+        matches the one of data set index (see funcs.fit_kappa for the equations)."""
+        z_bins = self.fit_args_dict["z_bins"][survey]
+        # Counts per (z bin, P_Ia bin) for the simulated Ia, all simulated SNe, and the data
+        sim_ia, sim_all, data = (p_ia_histogram(ds.df[ds.z_col], ds.prob_scone(), z_bins) for ds in
+                                 (datasets[f"{survey}_SIM_IA"], datasets[f"{survey}_SIM_ALL"],
+                                  datasets[f"{survey}_DATA_ALL_{index}"]))
+        # The simulated CC are all simulated SNe that aren't Ia
+        return kappa_per_z_bin(sim_ia, sim_all - sim_ia, data)
+
     def _uses_scone_cut(self, survey, datasets):
         """Whether the data counts get the P_Ia cut and bias correction (see calculate_CC_contamination). If not
         (--cheat_cc, or no simulated CC), the transfer matrix must not have the P_Ia cut either."""
@@ -1358,14 +1380,58 @@ class sauron_runner:
         output_path = self.args.output
         logging.info(f"Saving to {output_path}")
         output_df.to_csv(output_path, index=False)
+        self.save_sys_deltas()
+
+    def save_sys_deltas(self):
+        """Save the delta counts of every systematic to <output>_sys_deltas.csv, next to the results file. Nothing is
+        written if no systematics were calculated. See _record_sys_deltas for the columns."""
+        tables = [t for by_systematic in self.fit_args_dict["sys_deltas"].values() for t in by_systematic.values()]
+        if not tables:
+            return
+        root, ext = os.path.splitext(str(self.args.output))
+        path = f"{root}_sys_deltas{ext}"
+        logging.info(f"Saving systematic delta counts to {path}")
+        pd.concat(tables, ignore_index=True).to_csv(path, index=False)
+
+    def _record_sys_deltas(self, survey, systematic, variations, deltas, reference, weight=1.0):
+        """Record the shift in data counts per bin for each variation of one systematic, as used in cov_sys.
+
+        Stored as a table in fit_args_dict["sys_deltas"][survey][systematic], replacing any earlier one, with one row
+        per variation and redshift bin. The systematic's covariance is sum over variations of
+        weight * outer(delta_counts, delta_counts).
+
+        Inputs
+        ------
+        survey : str
+            Name of the survey.
+        systematic : str
+            Which systematic this is: prob_thresh, cc_rate, fitopt or cuts.
+        variations : list of str
+            Label of each variation.
+        deltas : list of arrays
+            Shift in counts per bin for each variation, measured from reference.
+        reference : array
+            Counts per bin that the shifts are measured from.
+        weight : float
+            Weight of each variation in the covariance.
+        """
+        z_bins = np.asarray(self.fit_args_dict["z_bins"][survey], dtype=float)
+        n_bins = len(z_bins) - 1
+        self.fit_args_dict["sys_deltas"].setdefault(survey, {})[systematic] = pd.concat([
+            pd.DataFrame({"survey": survey, "systematic": systematic, "variation": variation,
+                          "z_bin": np.arange(n_bins), "z_min": z_bins[:-1], "z_max": z_bins[1:],
+                          "reference_counts": reference, "delta_counts": delta, "weight": weight})
+            for variation, delta in zip(variations, deltas)], ignore_index=True)
 
     def calculate_CC_contamination(self, PROB_THRESH, index, survey, datasets=None, debug=False, method="Lasker"):
         """Decontaminated data counts per observed-z bin for a given survey and dataset index.
 
         Returns N_final = B * N(data, P_Ia > PROB_THRESH), where the bias correction
-            B = N(simulated true Ia, P_Ia > PROB_THRESH) / N(all simulated SNe, P_Ia > PROB_THRESH)
-        is the simulated purity of the sample. N_final is therefore the number of SNe Ia that pass the P_Ia cut, not
-        of all SNe Ia: the Ia lost to the cut are accounted for in calculate_transfer_matrix.
+            B = N_sim(Ia, pass) / [N_sim(Ia, pass) + kappa * N_sim(CC, pass)],   pass: P_Ia > PROB_THRESH
+        is the purity of the sample. kappa scales the simulated CC in each z bin so that the simulated P_Ia
+        distribution matches the data's (funcs.fit_kappa). With BIAS_CORRECTION: sim_purity in the config's
+        FIT_OPTIONS, kappa = 1 and B is the purity of the simulation. N_final is therefore the number of SNe Ia that
+        pass the P_Ia cut, not of all SNe Ia: the Ia lost to the cut are accounted for in calculate_transfer_matrix.
 
         Inputs
         ------
@@ -1388,9 +1454,11 @@ class sauron_runner:
                 logger.debug(f"Total counts without scone cut: {np.sum(datasets[f'{survey}_DATA_ALL_{index}'].z_counts(z_bins))}")
                 n_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, prob_thresh=PROB_THRESH)
                 logger.debug(f"Total n_data before bias correction using scone cut: {n_data}")
+                kappa = self._fit_kappa(survey, index, datasets) if self.bias_correction == "kappa" else 1.0
+                logger.debug(f"CC scaling kappa for {survey}, data set {index}: {kappa}")
                 n_data *= scone_bias_correction(
                     datasets[f"{survey}_SIM_IA"].z_counts(z_bins, prob_thresh=PROB_THRESH),
-                    datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=PROB_THRESH))
+                    datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=PROB_THRESH), kappa)
                 logger.debug(f"Total n_data after bias correction using scone cut: {n_data}")
                 if debug:
                     plotting.plot_scone_decontamination(datasets, survey, index, z_bins, PROB_THRESH, n_data)
@@ -1500,21 +1568,28 @@ class sauron_runner:
         """
         plotting.summary_plot(self, x_zoom=x_zoom)
 
-    def calculate_covariance(self, PROB_THRESH=0.5):
-        """Calculate systematic covariance matrix for each survey.
+    def calculate_covariance(self, PROB_THRESH=0.5, survey=None):
+        """Calculate systematic covariance matrix for each survey. Call this after apply_cuts, since the SCONE
+        threshold and CC normalization terms use self.datasets as they are.
         Inputs
         ------
         PROB_THRESH : float
             Probability threshold for classification, this should be the probability the SN is believed to be IA.
             This is used for varying the prob thresh in the covariance calculation.
+        survey : str, optional
+            Only calculate the covariance for this survey. Default is all surveys.
         """
-        for survey in self.surveys:
+        for survey in (self.surveys if survey is None else [survey]):
             do_sys_cov = getattr(self.args, "sys_cov", None)
             do_sys_cov = False if do_sys_cov is None else do_sys_cov
             if do_sys_cov:
-                cov_thresh = calculate_covariance_matrix_term(self._counts_at_threshold, [0.45, 0.5, 0.55],
-                                                              self.fit_args_dict["z_bins"][survey], 1, survey,
-                                                              PROB_THRESH)
+                # Shifts are measured from the nominal (threshold 0.5, unscaled CC), not from the first grid point.
+                thresholds = [0.45, 0.5, 0.55]
+                cov_thresh, deltas, reference, weight = calculate_covariance_matrix_term(
+                    self._counts_at_threshold, thresholds, self.fit_args_dict["z_bins"][survey], 1, survey,
+                    PROB_THRESH, fiducial=self._counts_at_threshold(0.5, 1, survey, PROB_THRESH), return_deltas=True)
+                self._record_sys_deltas(survey, "prob_thresh", [f"P_Ia > {t}" for t in thresholds], deltas, reference,
+                                        weight)
 
                 xx = [0.05, 0.16, 0.5, 0.84, 0.95] # 5 values between +/- 2 sigma \
                 X = stats.norm(loc=1, scale=0.2)
@@ -1524,7 +1599,8 @@ class sauron_runner:
                 # grid = np.meshgrid(vals, vals, vals, indexing='ij')
 
                 # Create a copy for each unique type of CC contaminant
-                val_list = [vals] * len(self.datasets[f"{survey}_SIM_CC"].df.TYPE.unique())
+                cc_types = self.datasets[f"{survey}_SIM_CC"].df.TYPE.unique()  # Same order as in rescale_CC_for_cov
+                val_list = [vals] * len(cc_types)
 
                 grid = np.meshgrid(*val_list, indexing="ij")
                 # grid0 = grid[0].flatten()
@@ -1537,10 +1613,13 @@ class sauron_runner:
                 rescale_vals.append(seeds)
                 rescale_vals = np.array(rescale_vals).T
 
-                cov_rate_norm = calculate_covariance_matrix_term(rescale_CC_for_cov, rescale_vals,
-                                                                 self.fit_args_dict["z_bins"][survey], PROB_THRESH,
-                                                                 1, survey, self.datasets,
-                                                                 self.fit_args_dict["z_bins"][survey], False)
+                cov_rate_norm, deltas, reference, weight = calculate_covariance_matrix_term(
+                    rescale_CC_for_cov, rescale_vals, self.fit_args_dict["z_bins"][survey], PROB_THRESH, 1, survey,
+                    self.datasets, self.fit_args_dict["z_bins"][survey], False, self.bias_correction,
+                    fiducial=self.calculate_CC_contamination(PROB_THRESH, 1, survey), return_deltas=True)
+                labels = [", ".join(f"TYPE {t} x {scale:.3f}" for t, scale in zip(cc_types, row))
+                          for row in rescale_vals]
+                self._record_sys_deltas(survey, "cc_rate", labels, deltas, reference, weight)
                 # Hard coding index to one needs to change. TODO: Refactor to avoid hardcoded index value
                 #  (currently set to 1). This function should not need index at all.
                 cov_sys = cov_thresh + cov_rate_norm
@@ -1658,6 +1737,8 @@ class sauron_runner:
 
         if getattr(self.args, "debug", False):
             plotting.plot_cut_systematics(survey, cov_cut, deltas, labels, n_nom, z_centers)
+
+        self._record_sys_deltas(survey, "cuts", labels, deltas, n_nom)
 
         existing = self.fit_args_dict["cov_sys"].get(survey)
         self.fit_args_dict["cov_sys"][survey] = cov_cut if existing is None else existing + cov_cut
@@ -1777,6 +1858,8 @@ class sauron_runner:
             logging.info(f"{_fitopt_label(fitopt)} delta counts per bin for {survey}: {delta_k}")
 
         self.fit_args_dict["fitopt_delta_counts"][survey] = deltas
+        self._record_sys_deltas(survey, "fitopt", [_fitopt_label(f) for f in deltas], deltas.values(),
+                                np.mean(fiducial["n_data"], axis=0))
         return cov
 
     def calculate_f_norm(self, survey, index):

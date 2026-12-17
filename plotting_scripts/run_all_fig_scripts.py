@@ -1044,9 +1044,85 @@ def fig_7():
 
 
 def fig_10():
+    starttime = time.time()
     # Right panel 80% as wide in beta; Dilday's long beta error bar is allowed to run off the edges.
-    run_a_cmd(SDSS_PLUS_DES_RATE_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"],
-              extra_args=["--summary-xzoom", "0.8"])
+    outpath = run_a_cmd(SDSS_PLUS_DES_RATE_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"],
+                        extra_args=["--summary-xzoom", "0.8"])
+    deltas_path = outpath.with_name(f"{outpath.stem}_sys_deltas.csv")
+    # sauron writes no deltas file when no systematics are calculated, so don't plot one left by an earlier run
+    if not deltas_path.exists() or deltas_path.stat().st_mtime < starttime:
+        raise RuntimeError(f"sauron did not write {deltas_path}")
+    sys_error_breakdown_plot(deltas_path)
+
+
+# Legend labels for the SYSTEMATIC_FITOPTS names in test_config_DES_SDSS_master.yml: SNANA option, nominal -> varied
+# value (from the FITOPT lists and nominal values in the LCFIT .nml files).
+FITOPT_LABELS = {
+    "SDSS2_F001": r"PRIOR_MJDSIG 5 $\rightarrow$ 10",
+    "SDSS2_F003": r"NBINt_COURSE_PHOTOZ 1 $\rightarrow$ 7",
+    "DES_F002": r"PRIOR_MJDSIG 5 $\rightarrow$ 10",
+    "DES_SM_F001": r"NBINt_COURSE_PHOTOZ 1 $\rightarrow$ 7",
+}
+
+
+def sys_error_contributions(table):
+    """(total, pieces) for one survey of a sauron _sys_deltas.csv table: the total systematic error on the counts per
+    z bin, sqrt(diag(cov_sys)), and a z_bin x systematic table of pieces that add up to it.
+
+    The total is shared out in proportion to the size of each systematic's shift, |delta_k| / sum_k |delta_k|, so the
+    pieces add linearly. Each light-curve fit option and cut variation is its own systematic. The SCONE threshold and
+    the CC rates have several variations averaged into one covariance term, so their |delta| is the 1 sigma of that
+    term, sqrt(sum weight * delta^2)."""
+    table = table.assign(variation=table["variation"].replace(FITOPT_LABELS))
+    size2 = {}
+    for systematic, prefix in (("fitopt", ""), ("cuts", "Cut "), ("prob_thresh", ""), ("cc_rate", "")):
+        rows = table[table["systematic"] == systematic]
+        single_term = {"prob_thresh": "SCONE threshold", "cc_rate": "CC rates"}.get(systematic)
+        for name, g in rows.assign(name=single_term or prefix + rows["variation"]).groupby("name", sort=False):
+            size2[name] = (g["weight"] * g["delta_counts"] ** 2).groupby(g["z_bin"]).sum()
+    size2 = pd.DataFrame(size2)
+    total, size = np.sqrt(size2.sum(axis=1)), np.sqrt(size2)
+    return total, size.div(size.sum(axis=1), axis=0).fillna(0).mul(total, axis=0)
+
+
+def sys_error_breakdown_plot(deltas_path):
+    """Stacked bars of the systematic error on the data counts per z bin, split by systematic, for each survey in the
+    <output>_sys_deltas.csv file that sauron.py writes next to its results."""
+    LaurenNicePlots()
+    table = pd.read_csv(deltas_path)
+    surveys = [s for s in ("DES", "SDSS") if s in set(table["survey"])]
+    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+
+    fig, axes = plt.subplots(1, len(surveys), figsize=(6 * len(surveys), 5), dpi=200, squeeze=False)
+    for ax, survey in zip(axes[0], surveys):
+        rows = table[table["survey"] == survey]
+        total, pieces = sys_error_contributions(rows)
+        if pieces.shape[1] > len(colors):
+            raise ValueError(f"{survey} has {pieces.shape[1]} systematics but there are only {len(colors)} colors")
+        bins = rows.drop_duplicates("z_bin").sort_values("z_bin")
+        z_centers = 0.5 * (bins["z_min"] + bins["z_max"]).to_numpy()
+        width = 0.8 * (bins["z_max"] - bins["z_min"]).to_numpy()
+        bottom = np.zeros(len(z_centers))
+        for name, color in zip(pieces, colors):
+            ax.bar(z_centers, pieces[name], width=width, bottom=bottom, color=color, ec="white", lw=0.5, label=name)
+            bottom += pieces[name].to_numpy()
+        for z, err in zip(z_centers, total):
+            ax.annotate(f"{err:.1f}", (z, err), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=9)
+        ax.set_ylim(0, 1.45 * total.max())  # room for the legend
+        ax.set_xlabel("Redshift")
+        ax.set_title(survey)
+        ax.legend(loc="upper left", ncol=2, fontsize=9)
+        print(f"{survey} systematic error per z bin:\n{pieces.assign(total=total).round(2).to_string()}")
+    axes[0, 0].set_ylabel("Systematic Error (Counts per Bin)")
+    plt.tight_layout()
+
+    generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
+    os.makedirs(generated_figures_dir, exist_ok=True)
+    for ext in ("pdf", "png"):
+        outname = generated_figures_dir / f"sys_error_breakdown.{ext}"
+        fig.savefig(outname)
+        print(f"Saved {outname}")
+    plt.close(fig)
 
 
 def fig_11():
@@ -1589,12 +1665,8 @@ def spec_confirmed_decontamination(config_path, prob_thresh=0.5):
         n_ia_scone = _masked_z_counts(data, is_ia, z_bins, prob_thresh)
         n_cc_scone = _masked_z_counts(data, ~is_ia, z_bins, prob_thresh)
         n_scone = n_ia_scone + n_cc_scone
-        bias = runner.datasets[f"{survey}_SIM_ALL"].z_counts(z_bins, prob_thresh=prob_thresh) / \
-            runner.datasets[f"{survey}_SIM_IA"].z_counts(z_bins)
-        bias = np.nan_to_num(bias, nan=1.0, posinf=1.0, neginf=1.0)
-        if not np.allclose(n_scone / bias, n_pred):
-            print(f"WARNING: {survey} n_scone / bias_correction does not reproduce decontaminated_ia_counts; "
-                  "the table below may not match the method sauron used.")
+        # Net correction sauron applied (CC removed, Ia lost to the cut added back). 1 where nothing is predicted.
+        bias = np.divide(n_scone, n_pred, out=np.ones_like(n_pred), where=n_pred > 0)
 
         table = pd.DataFrame({
             "z_lo": z_bins[:-1], "z_hi": z_bins[1:],
@@ -1701,6 +1773,7 @@ FIGURE_FUNCTIONS = {
     "5": [fig_5],
     "7": [fig_7],
     "10": [fig_10],
+    "sys_error_breakdown": [fig_10],
     "11": [fig_11],
     "12": [fig_12],
     "13": [fig_13],

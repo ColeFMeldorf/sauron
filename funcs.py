@@ -215,39 +215,155 @@ def chi2(x, null_counts, f_norm, z_centers, eff_ij, n_data, rate_function, x0=No
 
 #     return chi_squared
 
-def calculate_covariance_matrix_term(sys_func, sys_params, z_bins, *args):
+def calculate_covariance_matrix_term(sys_func, sys_params, z_bins, *args, fiducial=None, return_deltas=False):
     # Calculate covariance matrix term for a given systematic function and its parameters
     # sys_func should be a function that takes sys_params and returns expected counts
     # args are additional arguments needed for sys_func.
+    # fiducial is the nominal counts that the shifts are measured from. If None, the first entry of sys_params is
+    # taken as the nominal, so only leave it out if that is true.
+    # If return_deltas, return (C_ij, deltas, fiducial, weight) instead of C_ij, where deltas[k] is the shift in counts
+    # per bin for sys_params[k], measured from fiducial, so that C_ij = weight * sum_k outer(deltas[k], deltas[k]).
     logger.info("Calculating Covariance Matrix Term...")
     expected_counts = []
     for i, param in enumerate(sys_params):
         expected_counts.append(sys_func(param, *args))
 
-    for i, E in enumerate(expected_counts):
-        if i == 0:
-            fiducial = E
-            C_ij = np.zeros((len(E), len(E)))
-        else:
-            C_ij_term = np.outer(E - fiducial, E - fiducial) * 1/(len(sys_params)-1)  # Fixed this error
-            C_ij += C_ij_term
+    if fiducial is None:
+        fiducial = expected_counts[0]
+    C_ij = np.zeros((len(fiducial), len(fiducial)))
+    for E in expected_counts:
+        # One of the sys_params is the nominal itself (zero shift), hence the -1.
+        C_ij += np.outer(E - fiducial, E - fiducial) * 1/(len(sys_params)-1)
 
     var = np.diag(C_ij)
     denominator = np.outer(np.sqrt(var), np.sqrt(var))
     denominator[denominator == 0] = 1  # Avoid division by zero
 
+    if return_deltas:
+        return C_ij, np.array(expected_counts) - fiducial, fiducial, 1/(len(sys_params)-1)
     return C_ij
 
 
-def scone_bias_correction(n_sim_ia_pass, n_sim_all_pass):
-    """B_i = N_i(simulated true Ia | P_Ia > thresh) / N_i(all simulated SNe | P_Ia > thresh), per observed-z bin: the
-    factor that multiplies the data counts passing the P_Ia cut. 1 in bins where no simulated SNe pass."""
+# Allowed values of FIT_OPTIONS: BIAS_CORRECTION in the config. The first one is the default.
+#   kappa      : scale the simulated CC in each z bin so that the simulated P_Ia distribution matches the data's
+#   sim_purity : take the CC-to-Ia ratio of the simulation as it is (the method used before 2026-12-17)
+BIAS_CORRECTION_METHODS = ("kappa", "sim_purity")
+
+
+def scone_bias_correction(n_sim_ia_pass, n_sim_all_pass, kappa=1.0):
+    """Bias correction B per observed-z bin: the factor that multiplies the data counts passing the P_Ia cut.
+
+        B  =  N_sim(Ia, pass) / [ N_sim(Ia, pass) + kappa * N_sim(CC, pass) ]        pass: P_Ia > thresh
+
+    kappa is the CC-to-Ia ratio of the data divided by that of the simulation (see fit_kappa). kappa = 1 gives the
+    purity of the simulation, N_sim(Ia, pass) / N_sim(all, pass). B = 1 in bins where no simulated SNe pass."""
     n_sim_ia_pass = np.asarray(n_sim_ia_pass, dtype=float)
     n_sim_all_pass = np.asarray(n_sim_all_pass, dtype=float)
-    return np.divide(n_sim_ia_pass, n_sim_all_pass, out=np.ones_like(n_sim_all_pass), where=n_sim_all_pass > 0)
+    # All simulated SNe that pass and aren't Ia are the CC that leak through the cut
+    n_sim_cc_pass = n_sim_all_pass - n_sim_ia_pass
+    # Denominator of B: everything passing the cut, once the CC are scaled to the level seen in the data
+    n_scaled_pass = n_sim_ia_pass + kappa * n_sim_cc_pass
+    return np.divide(n_sim_ia_pass, n_scaled_pass, out=np.ones_like(n_scaled_pass), where=n_scaled_pass > 0)
 
 
-def rescale_CC_for_cov(rescale_vals_and_seeds, PROB_THRESH, index, survey, datasets, z_bins, cheat):
+def p_ia_histogram(z, p_ia, z_bins, n_p_bins=10):
+    """Number of SNe per (observed-z bin, P_Ia bin), shape (len(z_bins) - 1, n_p_bins). The P_Ia bins have equal
+    width from 0 to 1. SNe without a SCONE prediction (P_Ia = NaN or -9) are left out."""
+    # P_Ia is binned as -P_Ia, with the edges flipped to match. np.histogram2d bins include their lower edge, so this
+    # makes the P_Ia bins include their upper edge instead, like the cut P_Ia > thresh.
+    flipped_edges = -np.linspace(0, 1, n_p_bins + 1)[::-1]
+    counts, _, _ = np.histogram2d(np.asarray(z, dtype=float), -np.asarray(p_ia, dtype=float),
+                                  bins=[np.asarray(z_bins, dtype=float), flipped_edges])
+    # Flip back, so that the P_Ia bins run from 0 to 1
+    return counts[:, ::-1]
+
+
+def fit_kappa(n_ia, n_cc, n_data, max_iter=100):
+    """Fit kappa, the scaling of the simulated CC that makes the simulated P_Ia distribution match the data's, in one
+    observed-z bin.
+
+    n_ia, n_cc and n_data are the counts N_sim(Ia, k), N_sim(CC, k) and N_data(k) per P_Ia bin k, passing and failing
+    the P_Ia cut. It is a weighted least squares fit:
+
+                                   [ N_data(k) - A * ( N_sim(Ia, k) + kappa * N_sim(CC, k) ) ]^2
+        (A, kappa) = argmin sum_k  -------------------------------------------------------------
+                                                            sigma_k^2
+
+    A is the overall data-to-simulation scale. It is not used afterwards, because it cancels in the bias correction.
+    sigma_k^2 is the Poisson variance of the data, using the expected counts (the observed ones would give too much
+    weight to bins that fluctuate low), plus that of the finite simulation:
+
+        sigma_k^2  =  A * [ N_sim(Ia, k) + kappa * N_sim(CC, k) ]  +  A^2 * [ N_sim(Ia, k) + kappa^2 * N_sim(CC, k) ]
+
+    For a fixed sigma_k the solution is, with I = N_sim(Ia, k), C = N_sim(CC, k), D = N_data(k) and
+    S_XY = sum_k X_k * Y_k / sigma_k^2,
+
+                  S_II * S_CD - S_IC * S_ID                  S_CC * S_ID - S_IC * S_CD
+        kappa  =  -------------------------          A  =  -------------------------
+                  S_CC * S_ID - S_IC * S_CD                   S_II * S_CC - S_IC^2
+
+    sigma_k depends on A and kappa, so the two steps are repeated until kappa stops changing. With only two P_Ia bins
+    (pass and fail), kappa is the one that makes the simulated fail-to-pass ratio equal to the data's.
+
+    kappa can be negative by chance, if fewer SNe fail the cut than expected from the Ia alone. It is not clipped,
+    since that would bias the average. Returns kappa = 1 (the simulation as it is) if the bin can't constrain it.
+    """
+    I, C, D = (np.asarray(x, dtype=float) for x in (n_ia, n_cc, n_data))
+    # Without simulated Ia, simulated CC or data there is nothing to fit
+    if I.sum() <= 0 or C.sum() <= 0 or D.sum() <= 0:
+        return 1.0
+    # Skip P_Ia bins with no simulated SNe: the model is zero there for any kappa
+    has_sim = (I + C) > 0
+    I, C, D = I[has_sim], C[has_sim], D[has_sim]
+
+    # Starting point: the simulation as it is, scaled to the number of SNe in the data
+    kappa = 1.0
+    A = D.sum() / (I + C).sum()
+    for _ in range(max_iter):
+        # sigma_k^2 for the current A and kappa. A negative kappa can't be used for a variance, so it counts as 0 here
+        k_var = max(kappa, 0.0)
+        var_data = A * (I + k_var * C)
+        var_sim = A**2 * (I + k_var**2 * C)
+        # Tiny floor, to avoid dividing by zero in bins that only have simulated CC when kappa <= 0
+        var = np.maximum(var_data + var_sim, 1e-3 * A * (I + C))
+
+        # The weighted sums S_XY = sum_k X_k * Y_k / sigma_k^2
+        S_II, S_CC, S_IC = np.sum(I * I / var), np.sum(C * C / var), np.sum(I * C / var)
+        S_ID, S_CD = np.sum(I * D / var), np.sum(C * D / var)
+
+        # Determinant of the 2x2 system. It is zero if Ia and CC have the same P_Ia distribution, e.g. when all of
+        # them are in one P_Ia bin. Data can't tell them apart then.
+        det = S_II * S_CC - S_IC**2
+        if det <= 1e-10 * S_II * S_CC:
+            return 1.0
+        # Best-fit scales of the Ia (A) and of the CC (A * kappa) for this sigma_k
+        A_new = (S_CC * S_ID - S_IC * S_CD) / det
+        A_kappa_new = (S_II * S_CD - S_IC * S_ID) / det
+        # No Ia in the best fit: the CC-to-Ia ratio is undefined
+        if A_new <= 0:
+            return 1.0
+
+        # Their ratio is kappa. Stop once neither parameter changes any more
+        kappa_new = A_kappa_new / A_new
+        converged = np.isclose(kappa_new, kappa, rtol=1e-8, atol=1e-10) and np.isclose(A_new, A, rtol=1e-8)
+        A, kappa = A_new, kappa_new
+        if converged:
+            break
+    else:
+        logger.debug(f"fit_kappa did not converge in {max_iter} iterations; using kappa = {kappa}")
+    return kappa
+
+
+def kappa_per_z_bin(sim_ia_hist, sim_cc_hist, data_hist):
+    """fit_kappa for every observed-z bin. Inputs are p_ia_histogram outputs."""
+    return np.array([fit_kappa(i, c, d) for i, c, d in zip(sim_ia_hist, sim_cc_hist, data_hist)])
+
+
+def rescale_CC_for_cov(rescale_vals_and_seeds, PROB_THRESH, index, survey, datasets, z_bins, cheat,
+                       bias_correction=BIAS_CORRECTION_METHODS[0]):
+    """Decontaminated counts after scaling the number of simulated CC of each type by rescale_vals_and_seeds[:-1] (the
+    last entry is the random seed). bias_correction is one of BIAS_CORRECTION_METHODS. With "kappa", kappa is refitted
+    to the rescaled CC, so only changes in the mix of CC types matter, not their total number."""
     if cheat:
         datasets[f"{survey}_DATA_ALL_{index}"] = datasets[f"{survey}_DATA_IA_{index}"]
         n_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins)
@@ -278,8 +394,16 @@ def rescale_CC_for_cov(rescale_vals_and_seeds, PROB_THRESH, index, survey, datas
                                           temp_sim_all_df[datasets[f"{survey}_SIM_CC"].z_col],
                                           statistic="count", bins=z_bins)[0]
         # Finally do the bias correction as in CC decontam in the main analysis.
-        n_data = datasets[f"{survey}_DATA_ALL_{index}"].z_counts(z_bins, prob_thresh=PROB_THRESH)
-        n_data *= scone_bias_correction(sim_IA.z_counts(z_bins, prob_thresh=PROB_THRESH), temp_sim_all_cut_counts)
+        data = datasets[f"{survey}_DATA_ALL_{index}"]
+        kappa = 1.0
+        if bias_correction == "kappa":
+            z_col = datasets[f"{survey}_SIM_CC"].z_col
+            kappa = kappa_per_z_bin(p_ia_histogram(sim_IA.df[sim_IA.z_col], sim_IA.prob_scone(), z_bins),
+                                    p_ia_histogram(new_sim_CC_df[z_col], cc_scone_col, z_bins),
+                                    p_ia_histogram(data.df[data.z_col], data.prob_scone(), z_bins))
+        n_data = data.z_counts(z_bins, prob_thresh=PROB_THRESH)
+        n_data *= scone_bias_correction(sim_IA.z_counts(z_bins, prob_thresh=PROB_THRESH), temp_sim_all_cut_counts,
+                                        kappa)
 
     return n_data
 
