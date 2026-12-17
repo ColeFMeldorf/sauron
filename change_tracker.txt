@@ -8,3 +8,9 @@ multiplied onto the data, as defined in the paper. Binned rates are unchanged, b
 DES+SDSS power law: beta 2.1034 -> 2.1024, beta error 0.1833 -> 0.1835) because eff_ij now tracks how the P_Ia pass
 fraction varies with true redshift and the Poisson variance uses only the SNe Ia that pass the cut. The threshold
 systematic was adjusted to match, and 10 regression references were regenerated.
+
+2026-12-17 branch: updating_roman_systematics
+Included systematics on Roman runs with x1 c and FITPROB by including "top up" lightcurves. Also added some untracked
+config files.
+
+Earlier in the day, I added the K correction to account for CC vs Ia ratio in the sim and data differences.
