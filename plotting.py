@@ -4,6 +4,7 @@ Every function here only reads the data it is given (or, for summary_plot, the r
 figures to disk; none of them change any fit inputs or results.
 """
 import logging
+import pathlib
 
 import numpy as np
 import matplotlib as mpl
@@ -15,6 +16,14 @@ from matplotlib import rcParams
 logging.getLogger("matplotlib").setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
+
+
+def save_png_and_pdf(fig, path, **kwargs):
+    """Save fig to path (a .png) and to the same path with .pdf. kwargs go to savefig."""
+    path = pathlib.Path(path)
+    for suffix in (".png", ".pdf"):
+        fig.savefig(path.with_suffix(suffix), **kwargs)
+
 
 # Units shown in the summary-plot axis labels, in the same order as default_parameter_name_dictionary.
 default_parameter_unit_dictionary = {
@@ -77,7 +86,7 @@ def plot_efficiency_matrix(eff_ij, z_bins, survey):
     plt.xlabel("True Redshift")
     path = f"plots/efficiency_matrix_{survey}.png"
     logging.debug(f"Saving efficiency matrix plot to {path}")
-    plt.savefig(path)
+    save_png_and_pdf(plt.gcf(), path)
 
 
 def plot_scone_decontamination(datasets, survey, index, z_bins, PROB_THRESH, n_data):
@@ -228,7 +237,7 @@ def plot_sanity_checks(datasets, survey):
     plt.suptitle(f"Simulation and Data Counts for {survey}", fontsize=16)
     path = f"debug_plots/sanity_check_counts_{survey}.png"
     logging.debug(f"Saving sanity check plots {path}")
-    plt.savefig(path)
+    save_png_and_pdf(plt.gcf(), path)
 
     plt.clf()
     bins = np.linspace(0, 1, 20)
@@ -706,4 +715,4 @@ def summary_plot(runner, x_zoom=1.0):
                 #     precision += 1
                 # ax2.set_xticklabels([f"{x_tick/norm:.{precision}f}" for x_tick in x_ticks])
 
-    fig.savefig("summary_plot.png")
+    save_png_and_pdf(fig, "summary_plot.png")

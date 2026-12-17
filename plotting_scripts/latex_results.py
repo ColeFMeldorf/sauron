@@ -352,6 +352,32 @@ def _binned_dtd_macros(output_dir):
     return lines + [""]
 
 
+def _prompt_fraction_pct_macros(output_dir):
+    r"""\PromptFPPct<sample> and \PromptEtaPct<sample>: percentage errors on f_P and eta_Ia in figure 14
+    (fig14_roman_vs_combined), to one decimal. Same samples and definition of the error as the figure 15 macros."""
+    csv_path = pathlib.Path(output_dir) / BINNED_DTD_SUMMARY
+    if not csv_path.exists():
+        return []  # _binned_dtd_macros reports the missing file
+    df = pd.read_csv(csv_path)
+    df = df[df["figure"] == 14]
+    lines = [f"% Figure 14, prompt-fraction DTD fit, from {BINNED_DTD_SUMMARY} (last modified "
+             f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(csv_path)))})",
+             "% Percentage error: typical error of ONE realization (median reported stat + sys) / mean over the",
+             "% realizations, not the error on the mean."]
+    for sample, tag in BINNED_DTD_SAMPLES:
+        for name, quantity in (("FP", "f_P"), ("Eta", "eta_Ia_x1e4")):
+            rows = df[(df["sample"] == sample) & (df["quantity"] == quantity)]
+            if len(rows) != 1:
+                raise ValueError(f"{csv_path}: expected one figure 14 row for {sample} {quantity}, got {len(rows)}")
+            row = rows.iloc[0]
+            pct = 100 * float(row["median_reported_error"]) / float(row["mean"])
+            if not (np.isfinite(pct) and pct > 0):
+                raise ValueError(f"{csv_path}: no reported error for {sample} {quantity}; re-run fig_14_15_combined")
+            lines += [f"% {sample}, {quantity.removesuffix('_x1e4')}, {int(row['n_realizations'])} realizations",
+                      f"\\newcommand{{\\Prompt{name}Pct{tag}}}{{{pct:.1f}\\%}}"]
+    return lines + [""]
+
+
 def _archive_previous(path):
     """Keep the previous results file: rename paper_results.txt to paper_results_<YYYY-MM-DD_HHMM>.txt, using
     the time it was written (its modification time). Adds _2, _3, ... if that name is already taken."""
@@ -425,6 +451,7 @@ def write_latex_results(output_dir, sn_counts=None, prob_thresh=0.5, path=None):
                 lines += _csfr_table_macros(df, *LATEX_TABLE_SOURCES[csv_name])
         lines.append("")
 
+    lines += _prompt_fraction_pct_macros(output_dir)
     lines += _binned_dtd_macros(output_dir)
 
     _archive_previous(path)
