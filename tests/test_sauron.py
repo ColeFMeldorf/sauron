@@ -1,7 +1,7 @@
 
 # Sauron
 from funcs import chi2, calculate_covariance_matrix_term, power_law, calculate_null_counts, \
-    rescale_CC_for_cov, binned_rate_denominator, predict_counts
+    rescale_CC_for_cov, binned_rate_denominator, predict_counts, fit_kappa, p_ia_histogram, scone_bias_correction
 from runner import sauron_runner
 
 # Standard Library
@@ -314,6 +314,57 @@ def test_calc_cov_term():
         plt.colorbar()
         plt.savefig(pathlib.Path(__file__).parent / "test_plots/check_test_cov_term.png")
     np.testing.assert_allclose(cov_mat, regression_cov, atol=1e-7)
+
+
+# Made-up counts per P_Ia bin (0 to 1) for one z bin, for the kappa tests
+KAPPA_IA = np.array([5, 4, 5, 7, 11, 23, 36, 53, 99, 1797.0]) * 50
+KAPPA_CC = np.array([218, 20, 14, 11, 12, 14, 11, 10, 11, 15.0]) * 50
+
+
+@pytest.mark.parametrize("kappa", [0.0, 0.5, 1.0, 3.0])
+def test_fit_kappa_recovers_input(kappa):
+    """Data that are exactly the simulation with its CC scaled by kappa must give back kappa, whatever their
+    normalization, and the bias correction must then return the number of Ia passing the cut."""
+    data_ia, data_cc = 0.02 * KAPPA_IA, 0.02 * kappa * KAPPA_CC
+    fitted = fit_kappa(KAPPA_IA, KAPPA_CC, data_ia + data_cc)
+    np.testing.assert_allclose(fitted, kappa, atol=1e-6)
+    B = scone_bias_correction([KAPPA_IA[5:].sum()], [(KAPPA_IA + KAPPA_CC)[5:].sum()], np.array([fitted]))
+    np.testing.assert_allclose(B * (data_ia + data_cc)[5:].sum(), data_ia[5:].sum(), rtol=1e-6)
+
+
+def test_fit_kappa_two_bins_is_pass_fail():
+    """With only a fail and a pass bin, kappa is the one that equates the fail-to-pass ratios of sim and data."""
+    (ia_f, ia_p), (cc_f, cc_p), (d_f, d_p) = (50, 1990), (290, 60), (12, 55)
+    expected = (ia_p * d_f - ia_f * d_p) / (cc_f * d_p - cc_p * d_f)
+    np.testing.assert_allclose(fit_kappa([ia_f, ia_p], [cc_f, cc_p], [d_f, d_p]), expected, rtol=1e-6)
+
+
+def test_fit_kappa_unconstrained_bins():
+    """kappa = 1 (the old correction) when there are no simulated CC, no data, or only one P_Ia bin with simulation."""
+    zero = np.zeros(10)
+    assert fit_kappa(KAPPA_IA, zero, 0.02 * KAPPA_IA) == 1.0
+    assert fit_kappa(KAPPA_IA, KAPPA_CC, zero) == 1.0
+    assert fit_kappa([0, 5], [0, 2], [1, 8]) == 1.0
+
+
+def test_p_ia_histogram():
+    """P_Ia = 0.5 counts as failing (the cut is P_Ia > 0.5), and SNe without a prediction are left out."""
+    hist = p_ia_histogram([0.15, 0.15, 0.15, 0.25, 0.15, 0.15], [0.0, 0.5, 0.51, 1.0, -9, np.nan], [0.1, 0.2, 0.3])
+    np.testing.assert_array_equal(hist[0], [1, 0, 0, 0, 1, 1, 0, 0, 0, 0])
+    np.testing.assert_array_equal(hist[1], [0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+
+
+def test_bias_correction_option():
+    """BIAS_CORRECTION in FIT_OPTIONS: kappa by default, sim_purity on request, anything else is an error."""
+    runner = sauron_runner(SimpleNamespace(
+        config=pathlib.Path(__file__).parent / "test_configs/test_config_5pz.yml", cheat_cc=False))
+    runner._config = {}
+    assert runner.bias_correction == "kappa"
+    runner._config = {"FIT_OPTIONS": {"BIAS_CORRECTION": "sim_purity"}}
+    assert runner.bias_correction == "sim_purity"
+    runner._config = {"FIT_OPTIONS": {"BIAS_CORRECTION": "typo"}}
+    with pytest.raises(ValueError):
+        runner.bias_correction
 
 
 @pytest.mark.xfail(reason="This test is currently broken until new photoz runs")
@@ -1932,11 +1983,48 @@ def test_fitopt_covariance_efficiency_frame(tmp_path):
     assert np.linalg.norm(delta_both) < 0.3 * np.linalg.norm(delta_data_only)
 
 
+def test_covariance_matrix_term_centred_on_fiducial():
+    """Shifts are measured from the fiducial counts, not from the first systematic parameter."""
+    counts = np.array([10.0, 20.0])
+    scales = [0.8, 1.0, 1.2]
+    cov = calculate_covariance_matrix_term(lambda s: s * counts, scales, None, fiducial=counts)
+    np.testing.assert_allclose(cov, np.outer(0.2 * counts, 0.2 * counts))
+
+
+def test_calculate_covariance_after_cuts(tmp_path, monkeypatch):
+    """sauron.py computes each survey's covariance after that survey's cuts."""
+    import sauron
+    calls = []
+    real_cuts, real_cov = sauron_runner.apply_cuts, sauron_runner.calculate_covariance
+
+    def apply_cuts(self, survey, *args, **kwargs):
+        if kwargs.get("datasets") is None and self.datasets is not None:
+            calls.append("subset" if kwargs.get("subset_version") else "cuts")
+        return real_cuts(self, survey, *args, **kwargs)
+
+    def calculate_covariance(self, *args, **kwargs):
+        calls.append("cov")
+        return real_cov(self, *args, **kwargs)
+
+    monkeypatch.setattr(sauron_runner, "apply_cuts", apply_cuts)
+    monkeypatch.setattr(sauron_runner, "calculate_covariance", calculate_covariance)
+    config_path = pathlib.Path(__file__).parent / "test_configs/test_config.yml"
+    monkeypatch.setattr(sys, "argv", ["sauron.py", str(config_path), "-o", str(tmp_path / "out.csv")])
+    sauron.main()
+    assert calls[:3] == ["subset", "cuts", "cov"]
+
+
+def _zero_covariance_term(func, params, z_bins, *args, fiducial=None, return_deltas=False):
+    """Stand-in for calculate_covariance_matrix_term, to leave the threshold and CC rate terms out."""
+    n_bins = len(z_bins) - 1
+    cov = np.zeros((n_bins, n_bins))
+    return (cov, np.zeros((len(params), n_bins)), np.zeros(n_bins), 1.0) if return_deltas else cov
+
+
 def test_fitopt_covariance_in_calculate_covariance(tmp_path, monkeypatch):
     """calculate_covariance adds the fitopt covariance to cov_sys (other terms stubbed out to zero)."""
     import runner as runner_module
-    monkeypatch.setattr(runner_module, "calculate_covariance_matrix_term",
-                        lambda func, params, z_bins, *args: np.zeros((len(z_bins) - 1, len(z_bins) - 1)))
+    monkeypatch.setattr(runner_module, "calculate_covariance_matrix_term", _zero_covariance_term)
     runner = _fitopt_runner(_fitopt_test_config(tmp_path, halve=("DATA_IA",)))
     runner.calculate_covariance(PROB_THRESH=0.5)
     delta = runner.fit_args_dict["fitopt_delta_counts"]["DES"][1]
@@ -1958,8 +2046,7 @@ def test_binned_rate_sys_err(tmp_path, monkeypatch):
     """fit_rate records the per-bin systematic error on the binned rate: sqrt(diag(cov_sys)) / D."""
     import runner as runner_module
     from scipy.sparse import block_diag
-    monkeypatch.setattr(runner_module, "calculate_covariance_matrix_term",
-                        lambda func, params, z_bins, *args: np.zeros((len(z_bins) - 1, len(z_bins) - 1)))
+    monkeypatch.setattr(runner_module, "calculate_covariance_matrix_term", _zero_covariance_term)
     runner = _fitopt_runner(_fitopt_test_config(tmp_path, halve=("DATA_IA", "DATA_CC")))
     runner.args.marginalize = False
     runner.parse_global_fit_options()
@@ -1989,9 +2076,11 @@ def test_binned_rate_sys_err(tmp_path, monkeypatch):
 # ----------------------------------------------------------------------------------------------------
 
 def test_pia_cut_in_effij_matches_bias_correction():
-    """The P_Ia cut's Ia losses are in eff_ij and the bias correction is the simulated purity. Data / prediction at
-    the simulated rate must equal the older form: bias correction N(all, pass) / N(Ia), and all Ia in eff_ij."""
+    """With BIAS_CORRECTION: sim_purity, the P_Ia cut's Ia losses are in eff_ij and the bias correction is the
+    simulated purity. Data / prediction at the simulated rate must equal the older form: bias correction
+    N(all, pass) / N(Ia), and all Ia in eff_ij."""
     runner = _fitopt_runner(pathlib.Path(__file__).parent / "test_configs/test_config_5pz.yml")
+    runner.config.setdefault("FIT_OPTIONS", {})["BIAS_CORRECTION"] = "sim_purity"
     survey, thresh = "DES", 0.5
     runner.get_counts(survey)
     runner.apply_cuts(survey)
@@ -2074,3 +2163,52 @@ def test_cut_systematics_covariance(tmp_path):
     # Turned off when systematics are disabled.
     runner.args.sys_cov = False
     assert runner.calculate_cut_systematics(survey, uncut, PROB_THRESH) is None
+
+
+def test_sys_deltas_recorded(tmp_path):
+    """The recorded delta counts of every systematic (threshold, CC rate, fitopt, cuts) reproduce cov_sys, and are
+    saved next to the results file."""
+    import copy
+    import yaml
+
+    config_path = _fitopt_test_config(tmp_path, halve=("DATA_IA",))
+    config = yaml.safe_load(config_path.read_text())
+    config["DES"]["CUT_SYSTEMATICS"] = [{"c": "-0.2, 0.2"}]
+    config_path.write_text(yaml.safe_dump(config))
+    runner = _fitopt_runner(config_path)
+    survey, thresh = "DES", 0.5
+
+    # Same steps as sauron.py main
+    runner.apply_cuts(survey, subset_version=True)
+    runner.get_counts(survey)
+    uncut = {k: copy.copy(v) for k, v in runner.datasets.items() if k.startswith(f"{survey}_")}
+    runner.apply_cuts(survey)
+    runner.calculate_transfer_matrix(survey, PROB_THRESH=thresh)
+    runner.calculate_covariance(PROB_THRESH=thresh, survey=survey)
+    runner.calculate_cut_systematics(survey, uncut, thresh)
+
+    runner.args.output = str(tmp_path / "results.csv")
+    runner.save_results()
+    table = pd.read_csv(tmp_path / "results_sys_deltas.csv")
+
+    assert set(table["systematic"]) == {"prob_thresh", "cc_rate", "fitopt", "cuts"}
+    n_bins = len(runner.fit_args_dict["z_bins"][survey]) - 1
+    cov = np.zeros((n_bins, n_bins))
+    for (systematic, variation), rows in table.groupby(["systematic", "variation"]):
+        assert list(rows["z_bin"]) == list(range(n_bins)), f"{systematic} {variation} is not one row per bin"
+        delta = rows["delta_counts"].to_numpy()
+        cov += rows["weight"].iloc[0] * np.outer(delta, delta)
+    for systematic, rows in table.groupby("systematic"):
+        assert np.any(rows["delta_counts"] != 0), f"{systematic} has no shifts"
+    np.testing.assert_allclose(cov, runner.fit_args_dict["cov_sys"][survey], rtol=1e-8, atol=1e-8)
+
+
+def test_no_sys_deltas_file_without_systematics(tmp_path):
+    """With systematics off, no delta counts are recorded and no file is written."""
+    runner = _fitopt_runner(_fitopt_test_config(tmp_path))
+    runner.args.sys_cov = False
+    runner.calculate_covariance(PROB_THRESH=0.5)
+    runner.args.output = str(tmp_path / "results.csv")
+    runner.save_results()
+    assert (tmp_path / "results.csv").exists()
+    assert not (tmp_path / "results_sys_deltas.csv").exists()
