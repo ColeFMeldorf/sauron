@@ -1,0 +1,5 @@
+# Fig 15 (binned rate, 16 z-bins, inverted to a binned DTD in run_all_fig_scripts.py) on all 20 CFM_HG2_PROMPT_WITHSYS
+# realizations. Same as config_hourglass_prompt_fast1_binned.yml with DATA_ALL replaced.
+PARENT_CONFIG:
+  - config_hourglass_prompt_fast1_binned.yml
+  - config_hourglass_prompt_withsys20_data.yml

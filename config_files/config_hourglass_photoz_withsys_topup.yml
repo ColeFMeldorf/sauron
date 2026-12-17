@@ -1,0 +1,17 @@
+# Fig 13 on the CFM_HOURGLASS2_WITHSYS sims with the 2026-12-17 LCFIT top-up: adds the events the original LCFIT dropped
+# (|x1| > 3, |c| > 0.3 or FITPROB < 0.01), and Roman CUT_SYSTEMATICS matching DES and SDSS. See
+# inputs_pippin_roman_hourglass2/lcfit_topup/README.txt.
+# The denominator is the 10-unit DENOMINATOR_SIM, NOT the 30-unit one: that contains these same 20 TRANSIENTS
+# realizations, so it isn't independent of the data here.
+PARENT_CONFIG: config_hourglass_photoz_withsys.yml
+
+HOURGLASS:
+  # Same as DES and SDSS in test_config_DES_SDSS_master.yml.
+  CUT_SYSTEMATICS:
+    FITPROB: 0.01, 1000
+    x1: -4, 4
+    c: -0.4, 0.4
+  SIM_ALL:
+    PATH: /scratch/midway2/rkessler/PIPPIN_OUTPUT/CFM_HG2_LCFIT_TOPUP/merged/PIP_CFM_HOURGLASS2_WITHSYS_DENOMINATOR_SIM/FITOPT000.FITRES.gz
+  DATA_ALL:
+    PATH: /scratch/midway2/rkessler/PIPPIN_OUTPUT/CFM_HG2_LCFIT_TOPUP/merged/PIP_CFM_HOURGLASS2_WITHSYS_TRANSIENTS-00*/FITOPT000.FITRES.gz

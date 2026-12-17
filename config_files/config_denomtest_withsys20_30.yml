@@ -1,0 +1,5 @@
+# Denominator-noise test (2026-12-13): Roman fig 14 fit on the 20 prompt realizations with denominator 30
+# (A = WITHSYS DENOMINATOR_SIM, B/C = WITHSYS TRANSIENTS 1-10 / 11-20, 30 = all three).
+PARENT_CONFIG:
+  - config_hourglass_prompt_withsys20.yml
+  - config_hourglass_withsys_denom30.yml

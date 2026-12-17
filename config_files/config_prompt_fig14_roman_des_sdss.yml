@@ -1,0 +1,26 @@
+# Fig 14 (parametric prompt-fraction DTD fit: fP, eta_Ia) on the 20 prompt realizations of Roman (CFM_HG2_PROMPT_WITHSYS),
+# DES and SDSS (CFM_DES_SDSS_PROMPT_DATA): each survey alone and all three combined (realization i of each together).
+# Same surveys, cuts and denominators as config_prompt_binned_dtd_roman_des_sdss.yml; only the DTD changes.
+# Systematics: sauron's built-in SCONE-threshold and CC-rate terms for all three surveys, plus the master config's
+# CUT_SYSTEMATICS (Roman's come from config_hourglass_lcfit_topup.yml). No non-fiducial FITOPT. See
+# run_all_fig_scripts.fig_14_15_combined.
+PARENT_CONFIG:
+  - config_prompt_binned_dtd_roman_des_sdss.yml
+  - config_hourglass_withsys_denom30.yml  # 30-unit Roman denominator (was the 10-unit DENOM; old outputs *_denom10.*)
+  - config_hourglass_lcfit_topup.yml  # 2026-12-17: Roman events its LCFIT had cut, plus Roman CUT_SYSTEMATICS; keep last
+
+FIT_OPTIONS:
+  DTD: prompt_fraction
+  CSFR: ["B13_uncorrected"]
+
+DES:
+  CUT_SYSTEMATICS:
+    FITPROB: 0.01, 1000
+    x1: -4, 4
+    c: -0.4, 0.4
+
+SDSS:
+  CUT_SYSTEMATICS:
+    FITPROB: 0.01, 1000
+    x1: -4, 4
+    c: -0.4, 0.4

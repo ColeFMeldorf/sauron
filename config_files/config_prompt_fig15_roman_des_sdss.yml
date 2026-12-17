@@ -1,0 +1,32 @@
+# Fig 15 (binned rate, inverted to a binned DTD in plotting_scripts/run_all_fig_scripts.py) on the 20 prompt
+# realizations of Roman, DES and SDSS. Roman as config_hourglass_prompt_withsys20_binned.yml (16 z-bins); DES and SDSS
+# as config_prompt_binned_dtd_roman_des_sdss.yml (10 and 7 z-bins). The combined DTD is inverted from all three
+# surveys' binned rates together.
+# Systematics: sauron's built-in SCONE-threshold and CC-rate terms for all three surveys, plus the master config's
+# CUT_SYSTEMATICS (Roman's come from config_hourglass_lcfit_topup.yml). No non-fiducial FITOPT. See
+# run_all_fig_scripts.fig_14_15_combined.
+PARENT_CONFIG:
+  - config_prompt_binned_dtd_roman_des_sdss.yml
+  - config_hourglass_withsys_denom30.yml  # 30-unit Roman denominator (was the 10-unit DENOM; old outputs *_denom10.*)
+  - config_hourglass_lcfit_topup.yml  # 2026-12-17: Roman events its LCFIT had cut, plus Roman CUT_SYSTEMATICS; keep last
+
+FIT_OPTIONS:
+  RATE_FUNCTION: non_parametric_histogram
+  DTD: null
+  CSFR: null
+
+HOURGLASS:
+  FIT_OPTIONS:
+    Z_BINS: 16
+
+DES:
+  CUT_SYSTEMATICS:
+    FITPROB: 0.01, 1000
+    x1: -4, 4
+    c: -0.4, 0.4
+
+SDSS:
+  CUT_SYSTEMATICS:
+    FITPROB: 0.01, 1000
+    x1: -4, 4
+    c: -0.4, 0.4

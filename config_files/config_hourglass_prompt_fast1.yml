@@ -1,0 +1,18 @@
+# One prompt-DTD realization (CFM_HG2_PROMPT_FAST1, version 0001, merged 2026-12-10) with the CFM_HOURGLASS2_WITHSYS denominator.
+# Everything not set here (DTD fit, CSFR, bins, cuts, SYSTEMATIC_FITOPTS: NONE) comes from the parent.
+PARENT_CONFIG: config_hourglass_prompt.yml
+
+HOURGLASS:
+  FIT_OPTIONS:
+    # These must be the rate the DENOMINATOR was simulated with (power law), not the prompt rate of the data.
+    RATE_FUNC: turnover_power_law
+    RATE_PARAMS: 2.27E-5, 1.7, 7.5E-5, -0.1
+    # Data / denominator exposure = NGEN_UNIT 1 / (40 x 0.25). Generated non-Ia: 379679 / 3796800 = 0.1.
+    # (Generated Ia are 0.110 because the prompt rate is higher; that is signal, so do not use it here.)
+    F_NORM: 0.1
+  DUMP_ALL:
+    PATH: /scratch/midway2/rkessler/SNDATA_ROOT/SIM/PIP_CFM_HOURGLASS2_WITHSYS_DENOMINATOR_SIM/PIP_CFM_HOURGLASS2_WITHSYS_DENOMINATOR_SIM.DUMP.gz
+  SIM_ALL:
+    PATH: /scratch/midway2/rkessler/PIPPIN_OUTPUT/CFM_HOURGLASS2_WITHSYS/5_MERGE/MERGE_FIT_DENOM_DENOMINATOR_SIM/output/PIP_CFM_HOURGLASS2_WITHSYS_DENOMINATOR_SIM/FITOPT000.FITRES.gz
+  DATA_ALL:
+    PATH: /scratch/midway2/rkessler/PIPPIN_OUTPUT/CFM_HG2_PROMPT_FAST1/5_MERGE/MERGE_FIT_TRANSIENTS_TRANSIENTS/output/PIP_CFM_HG2_PROMPT_WITHSYS_TRANSIENTS-0001/FITOPT000.FITRES.gz

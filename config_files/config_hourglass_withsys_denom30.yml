@@ -1,0 +1,13 @@
+# Roman denominator fragment: 30 units = CFM_HOURGLASS2_WITHSYS DENOMINATOR_SIM (10 units) + its 20 TRANSIENTS
+# realizations (1 unit each; same sim inputs and power-law rate, independent seeds; checked 2026-12-13: 0 shared Ia).
+# Built by cfm_hourglass_data/make_withsys_denom30.sh. Use as the LAST parent so it overrides DUMP_ALL/SIM_ALL/F_NORM.
+# Caveat: the non-Ia events of CFM_HG2_PROMPT_WITHSYS realization k are identical to those of WITHSYS realization k
+# (shared seeds), so each prompt data set's own CC events make up 1/30 of the denominator's CC. Its Ia are not in it.
+HOURGLASS:
+  FIT_OPTIONS:
+    # Data / denominator exposure = 1 / (10 + 20).
+    F_NORM: 0.0333333333
+  DUMP_ALL:
+    PATH: /home/colefmeldorf/sauron/cfm_hourglass_data/CFM_HOURGLASS2_WITHSYS_DENOM30.DUMP.gz
+  SIM_ALL:
+    PATH: /home/colefmeldorf/sauron/cfm_hourglass_data/CFM_HOURGLASS2_WITHSYS_DENOM30_FITOPT000.FITRES.gz
