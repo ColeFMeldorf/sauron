@@ -1,0 +1,3 @@
+PARENT_CONFIG: test_config_DES_SDSS_master.yml
+DES:
+  null

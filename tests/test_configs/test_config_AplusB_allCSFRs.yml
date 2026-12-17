@@ -1,0 +1,4 @@
+PARENT_CONFIG: test_config_DES_SDSS_DTD.yml
+FIT_OPTIONS:
+  DTD: AplusB
+  CSFR: [B13, S20, L08]

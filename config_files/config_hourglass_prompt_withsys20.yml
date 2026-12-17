@@ -1,0 +1,6 @@
+# Fig 14 (parametric fP / eta_Ia fit) on all 20 CFM_HG2_PROMPT_WITHSYS realizations, one output row per realization.
+# Same fit, cuts and CFM_HOURGLASS2_WITHSYS denominator as config_hourglass_prompt_fast1.yml (whose data is v0001 of
+# this same sim); only DATA_ALL changes. Same NGEN_UNIT (1) per version, so F_NORM 0.1 still holds.
+PARENT_CONFIG:
+  - config_hourglass_prompt_fast1.yml
+  - config_hourglass_prompt_withsys20_data.yml
