@@ -63,11 +63,11 @@ import pandas as pd
 import yaml
 from matplotlib import pyplot as plt
 from matplotlib import gridspec
-from matplotlib.colors import LinearSegmentedColormap
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from config_loader import load_config  # noqa: E402  (resolves PARENT_CONFIG)
+from plotting import LaurenNicePlots  # noqa: E402  (paper style used by all figures)
 
 # ----------------------------------------------------------------------------------
 # External numbers (not measurable from our files)
@@ -83,17 +83,6 @@ SDSS_DEC_HALF_WIDTH = 1.258        # Stripe 82 spans -1.258 < Dec < 1.258 (deg)
 DILDAY_MASK_FRAC = 0.98            # masking of bright stars and old variables
 
 DEG2_PER_SR = (180.0 / np.pi) ** 2
-
-# ----------------------------------------------------------------------------------
-# Plot style (validated reference palette: slot 1 blue = simulation, slot 2 orange = data)
-# ----------------------------------------------------------------------------------
-SIM_COLOR = "#257de0"
-SIM2_COLOR = "#00b894"      # second simulation series (SDSS "all positions")
-DATA_COLOR = "#f47230"
-INK, INK2, GRID, AXIS, SHADE = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#efefef"
-# one-hue sequential ramp (light -> dark) for detection efficiency
-EFF_CMAP = LinearSegmentedColormap.from_list(
-    "eff_blue", ["#cce3fd", "#84b9f3", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"])
 
 CACHE_DIR = REPO / "plotting_scripts" / "output" / "area_normalization_cache"
 
@@ -406,180 +395,132 @@ def sdss_numbers(cfg):
 
 
 # ==================================================================================
-# Figure
+# Figure (paper style: same as the other run_all_fig_scripts figures)
 # ==================================================================================
-def _style(ax):
-    ax.tick_params(colors=INK2, labelsize=8)
-    for sp in ("top", "right"):
-        ax.spines[sp].set_visible(False)
-    for sp in ("left", "bottom"):
-        ax.spines[sp].set_color(AXIS)
-
-
-def _season_strips(fig, subspec, spans, height_ratios=(2.2, 1.0)):
-    """Columns of (efficiency, data) axes, one column per season, widths ∝ season length."""
-    widths = [b - a for a, b in spans]
-    gs = gridspec.GridSpecFromSubplotSpec(2, len(spans), subplot_spec=subspec, width_ratios=widths,
-                                          height_ratios=height_ratios, wspace=0.06, hspace=0.08)
+def _season_axes(fig, subspec, spans, height_ratios=(2, 1)):
+    """A broken time axis: one column per season (width ∝ season length), two rows
+    (efficiency on top, peak-date counts below). Inner spines and tick labels are hidden."""
+    gs = gridspec.GridSpecFromSubplotSpec(2, len(spans), subplot_spec=subspec, width_ratios=[b - a for a, b in spans],
+                                          height_ratios=height_ratios, wspace=0.05, hspace=0.05)
     top = [fig.add_subplot(gs[0, i]) for i in range(len(spans))]
     bot = [fig.add_subplot(gs[1, i], sharex=top[i]) for i in range(len(spans))]
-    for i, (a, b) in enumerate(spans):
-        for ax in (top[i], bot[i]):
-            _style(ax)
-            ax.set_xlim(a, b)
-            ax.grid(axis="y", color=GRID, lw=0.6)
-            ax.set_axisbelow(True)
-            if i:
-                ax.tick_params(labelleft=False)
-                ax.spines["left"].set_visible(False)
-        top[i].tick_params(labelbottom=False)
-        mid = int(round((a + b) / 2 / 10) * 10)
-        bot[i].set_xticks([mid])
     for ax in top[1:]:
         ax.sharey(top[0])
     for ax in bot[1:]:
         ax.sharey(bot[0])
+    last = len(spans) - 1
+    for i, (a, b) in enumerate(spans):
+        for ax in (top[i], bot[i]):
+            ax.set_xlim(a, b)
+            ax.set_xticks([int(round((a + b) / 2 / 10) * 10)])
+            ax.tick_params(axis="x", which="minor", bottom=False, top=False)
+            if i > 0:
+                ax.spines["left"].set_visible(False)
+                ax.tick_params(axis="y", which="both", left=False, labelleft=False)
+            if i < last:
+                ax.spines["right"].set_visible(False)
+                ax.tick_params(axis="y", which="both", right=False)
+        top[i].tick_params(labelbottom=False)
     return top, bot
 
 
-def _time_panel(fig, subspec, spans, series, data_mjd, sim_mjd, ylabel_eff, title, shade=None, step=10):
-    """Efficiency vs peak date (top strip) and data/sim peak-date counts (bottom strip)."""
-    top, bot = _season_strips(fig, subspec, spans)
+def _time_panel(fig, subspec, spans, series, data_mjd, sim_mjd, step=10):
+    """Top: simulated efficiency vs peak date. Bottom: data peak dates (points) and the
+    simulated selected sample scaled to the data (line)."""
+    top, bot = _season_axes(fig, subspec, spans)
     edges = np.arange(np.floor(spans[0][0] / step) * step, spans[-1][1] + step, step)
     centres = (edges[1:] + edges[:-1]) / 2
-    hd = np.histogram(data_mjd, edges)[0]
-    hs = np.histogram(sim_mjd, edges)[0] * len(data_mjd) / max(len(sim_mjd), 1)
-    for i, (a, b) in enumerate(spans):
-        for (a2, b2) in (shade or []):
-            for ax in (top[i], bot[i]):
-                ax.axvspan(a2, b2, color=SHADE, lw=0, zorder=0)
-        for (num, den, color, ls, label) in series:
-            hn = np.histogram(num, edges)[0]; hg = np.histogram(den, edges)[0]
-            eff = np.where(hg > 0, hn / np.maximum(hg, 1), np.nan)
-            top[i].plot(centres, eff, color=color, lw=2, ls=ls, label=label if i == 0 else None)
-        bot[i].bar(centres, hd, width=step * 0.85, color=DATA_COLOR, lw=0, label="data" if i == 0 else None)
-        bot[i].plot(centres, hs, color=SIM_COLOR, lw=2, label="sim (scaled to data)" if i == 0 else None)
-    # the first column carries the legends, which spill over the next columns: draw it on top
+    n_data = np.histogram(data_mjd, edges)[0]
+    n_sim = np.histogram(sim_mjd, edges)[0] * len(data_mjd) / max(len(sim_mjd), 1)
+    for i in range(len(spans)):
+        for num, den, color, ls, label in series:
+            n_num, n_den = np.histogram(num, edges)[0], np.histogram(den, edges)[0]
+            eff = np.where(n_den > 0, n_num / np.maximum(n_den, 1), np.nan)
+            top[i].plot(centres, eff, color=color, ls=ls, lw=1.5, label=label if i == 0 else None)
+        bot[i].plot(centres, n_sim, color="navy", lw=1.5, label="Sim (scaled)" if i == 0 else None)
+        shown = n_data > 0
+        bot[i].errorbar(centres[shown], n_data[shown], yerr=np.sqrt(n_data[shown]), fmt="o", ms=2.5, lw=0.8,
+                        color="black", label="Data" if i == 0 else None)
+    top[0].set_ylim(0, 1.3 * np.nanmax([l.get_ydata() for a in top for l in a.lines]))
+    bot[0].set_ylim(0, 1.5 * max(n_data.max(), np.nanmax(n_sim)))
+    top[0].set_ylabel("Efficiency")
+    bot[0].set_ylabel(f"N / {step} d")
+    bot[len(spans) // 2].set_xlabel("Peak MJD")
+    # the legends sit in the first season column but spill over the next ones: draw it on top
     for ax in (top[0], bot[0]):
         ax.set_zorder(5)
-    top[0].set_ylabel(ylabel_eff, color=INK2, fontsize=8)
-    bot[0].set_ylabel(f"SNe / {step} d", color=INK2, fontsize=8)
-    top[0].set_ylim(0, 1.35 * np.nanmax([l.get_ydata() for a in top for l in a.lines]))
-    bot[0].set_ylim(0, 1.45 * max(hd.max(), np.nanmax(hs)))
-    top[0].set_title(title, loc="left", fontsize=10, color=INK)
-    for ax in (top[0], bot[0]):
-        ax.legend(fontsize=7, loc="upper left", ncol=2, frameon=True, facecolor="white", edgecolor="none",
-                  framealpha=0.9)
-    bot[len(spans) // 2].set_xlabel("Peak date (MJD)", color=INK2, fontsize=8)
+        ax.legend(fontsize=8, loc="upper left", ncol=2, frameon=False)
     return top, bot
 
 
 def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
-    fig = plt.figure(figsize=(13, 10))
-    outer = gridspec.GridSpec(2, 2, figure=fig, width_ratios=(1, 1.15), height_ratios=(1.25, 1),
-                              wspace=0.32, hspace=0.85)
+    LaurenNicePlots()
+    fig = plt.figure(figsize=(12, 9), dpi=200)
+    outer = gridspec.GridSpec(2, 2, figure=fig, width_ratios=(1, 1.2), height_ratios=(1.15, 1),
+                              wspace=0.45, hspace=0.3)
 
-    # ---------------- DES sky: SIMLIB positions on the pooled focal plane -------------
+    # ---- DES sky: SIMLIB positions on the focal plane, all 10 fields overlaid ----------
+    # colour = detected / generated at that position, relative to fully covered positions
     lib = des_plot["lib"]
     eff = lib.det / lib.gen
     plateau = eff[lib["cov"] >= 0.9].groupby(lib.FIELD).mean()
     rel = (eff / lib.FIELD.map(plateau)).clip(0, 1)
-    ax = fig.add_subplot(outer[0, 0]); _style(ax)
-    sc = ax.scatter(lib.u, lib.v, c=rel, s=3, cmap=EFF_CMAP, vmin=0, vmax=1, lw=0, rasterized=True)
-    # dead CCDs: no SIMLIB positions there; mark their centres from the neighbouring CCDs
-    cen = lib.groupby("CCDNUM")[["u", "v"]].median()
-    dead = {2: (cen.loc[1] + cen.loc[3]) / 2, 61: (cen.loc[60] + cen.loc[62]) / 2,
-            31: cen.loc[30] + (cen.loc[30] - cen.loc[29])}
-    label_at = {2: (0.75, 1.18), 61: (0.75, -1.18), 31: (1.2, 0.55)}
-    for k, p in dead.items():
-        ax.annotate(f"dead CCD {k}\n(no positions)", (p.u, p.v), xytext=label_at[k], ha="center", va="center",
-                    fontsize=6.5, color=INK2, arrowprops=dict(arrowstyle="-", color=INK2, lw=0.7))
-    ax.set_aspect("equal"); ax.set_xlim(-1.3, 1.45); ax.set_ylim(-1.3, 1.3)
-    ax.set_xlabel("Δ RA (deg, tangent plane)", color=INK2, fontsize=8)
-    ax.set_ylabel("Δ Dec (deg)", color=INK2, fontsize=8)
-    ax.set_title("DES sky: 10,000 SIMLIB positions, all 10 fields overlaid", loc="left", fontsize=10, color=INK)
-    cb = fig.colorbar(sc, ax=ax, fraction=0.04, pad=0.02)
-    cb.set_label("detected / generated, relative to fully covered positions", color=INK2, fontsize=7)
-    cb.ax.tick_params(labelsize=7, colors=INK2); cb.outline.set_visible(False)
-    r = des_rows
-    ax.text(0.0, -0.13,
-            f"SOLID_ANGLE: {r['des_solid_angle_deg2']:.1f} deg$^2$ of SNe generated\n"
-            f"positions represent {r['des_area_represented_deg2']:.1f} deg$^2$ (gaps incl., dead CCDs excl.)\n"
-            f"effectively detected: $f_{{det}}$ = {r['des_fdet_detect']:.3f}\n"
-            f"sim live area {r['des_solid_angle_deg2']:.1f} × {r['des_fdet_detect']:.3f} = "
-            f"{r['des_live_sim_deg2_detect']:.1f} deg$^2$\n"
-            f"Lasker live area {LASKER_LIVE_DEG2:.1f} deg$^2$ → factor {r['des_area_frac_detect']:.3f}\n"
-            f"(after cuts: {r['des_area_frac_lccuts']:.3f}–{r['des_area_frac_lccuts_scone_overlap_once']:.3f})",
-            fontsize=7.5, color=INK, va="top", ha="left", transform=ax.transAxes)
+    ax = fig.add_subplot(outer[0, 0])
+    sc = ax.scatter(lib.u, lib.v, c=rel, s=1.5, cmap="Blues", vmin=0, vmax=1, lw=0, rasterized=True)
+    ax.set_aspect("equal")
+    ax.set_xlim(-1.25, 1.25); ax.set_ylim(-1.25, 1.25)
+    ax.set_xlabel(r"$\Delta$RA (deg)"); ax.set_ylabel(r"$\Delta$Dec (deg)")
+    ax.set_title("DES", fontsize=16, fontweight="bold")
+    fig.colorbar(sc, ax=ax, fraction=0.045, pad=0.03, label="Relative efficiency")
 
-    # ---------------- SDSS sky: the two ends of Stripe 82 ------------------------------
+    # ---- SDSS sky: the two ends of Stripe 82, Dilday RA cut dashed ---------------------
     slib, ssel, sdat = sdss_plot["lib"], sdss_plot["sim_sel"], sdss_plot["data_sel"]
     gen = sdss_plot["dump"].groupby("LIBID").size()
-    sel = ssel.groupby("SIM_LIBID").size().reindex(gen.index).fillna(0)
-    seff = (sel / gen)
+    seff = (ssel.groupby("SIM_LIBID").size().reindex(gen.index).fillna(0) / gen).reindex(slib.index)
     x = wrap_ra(slib.RA)
     inner = (x > DILDAY_RA_RANGE[0] + 5) & (x < DILDAY_RA_RANGE[1] - 5)
-    srel = (seff.reindex(slib.index) / seff.reindex(slib.index)[inner].median()).clip(0, 1)
-    gs = gridspec.GridSpecFromSubplotSpec(1, 2, subplot_spec=outer[0, 1], wspace=0.08)
-    rs = sdss_rows
-    for j, (lo, hi, side) in enumerate(((-62, -40, "west"), (44, 62, "east"))):
-        ax = fig.add_subplot(gs[0, j]); _style(ax)
-        cut = DILDAY_RA_RANGE[0] if side == "west" else DILDAY_RA_RANGE[1]
-        ax.axvspan(lo, cut, color=SHADE, lw=0, zorder=0) if side == "west" else ax.axvspan(cut, hi, color=SHADE, lw=0, zorder=0)
-        ax.scatter(x, slib.DEC, c=srel, s=10, cmap=EFF_CMAP, vmin=0, vmax=1, lw=0, rasterized=True,
-                   label="SIMLIB positions\n(colour as DES panel,\nrelative to RA -46..52)")
-        dx = wrap_ra(sdat.RA)
-        ax.scatter(dx, sdat.DEC, s=18, color=DATA_COLOR, edgecolor="white", lw=0.8, label="data SNe Ia", zorder=3)
-        ax.axvline(cut, color=INK2, lw=1, ls="--")
-        ax.set_xlim(lo, hi); ax.set_ylim(-1.45, 1.45)
-        ax.set_xlabel("RA (deg)", color=INK2, fontsize=8)
-        pred, obs = rs[f"sdss_{side}_edge_pred"], rs[f"sdss_{side}_edge_obs"]
-        ax.text(0.03 if side == "west" else 0.97, 0.03, f"outside cut:\nsim {pred:.0f}, data {obs}",
-                transform=ax.transAxes, fontsize=7, color=INK, ha="left" if side == "west" else "right", va="bottom")
+    srel = (seff / seff[inner].median()).clip(0, 1)
+    gs = gridspec.GridSpecFromSubplotSpec(1, 2, subplot_spec=outer[0, 1], wspace=0.05)
+    ends = ((-62, -42, (-60, -55, -50, -45), DILDAY_RA_RANGE[0]), (44, 62, (45, 50, 55, 60), DILDAY_RA_RANGE[1]))
+    for j, (lo, hi, ticks, cut) in enumerate(ends):
+        ax = fig.add_subplot(gs[0, j])
+        ax.scatter(x, slib.DEC, c=srel, s=6, cmap="Blues", vmin=0, vmax=1, lw=0, rasterized=True,
+                   label="Sim positions" if j == 0 else None)
+        ax.plot(wrap_ra(sdat.RA), sdat.DEC, "o", ms=3, color="black", label="Data" if j == 0 else None)
+        ax.axvline(cut, color="maroon", ls="--", lw=1.2, label="RA cut" if j == 0 else None)
+        ax.set_xlim(lo, hi); ax.set_ylim(-1.5, 1.5); ax.set_xticks(ticks)
         if j == 0:
-            ax.set_ylabel("Dec (deg)", color=INK2, fontsize=8)
-            ax.set_title("SDSS sky: the ends of Stripe 82 (shaded = outside Dilday RA cut)",
-                         loc="left", fontsize=10, color=INK)
-            ax.legend(fontsize=7, loc="upper left", frameon=True, facecolor="white", edgecolor="none",
-                      framealpha=0.9)
+            ax.set_ylabel("Dec (deg)")
+            ax.spines["right"].set_visible(False)
+            ax.tick_params(axis="y", which="both", right=False)
+            ax.legend(fontsize=8, loc="upper left", frameon=True, framealpha=0.9)
         else:
-            ax.tick_params(labelleft=False)
-            ax.text(1.0, -0.13,
-                    f"sim: {rs['sdss_solid_angle_sr']:.3f} sr × {rs['sdss_frac_generated_in_dilday_ra']:.3f} in cut"
-                    f" = {rs['sdss_sim_sr_in_ra']:.4f} sr\n"
-                    f"real sky in cut: {rs['sdss_real_sr_in_ra']:.5f} sr → area factor {rs['sdss_area_factor']:.3f}\n"
-                    f"masking {rs['sdss_mask_frac']:.2f} × area × time {rs['sdss_time_factor']:.3f}"
-                    f" = {rs['sdss_area_frac_total']:.3f}",
-                    transform=ax.transAxes, fontsize=7.5, color=INK, ha="right", va="top")
+            ax.spines["left"].set_visible(False)
+            ax.tick_params(axis="y", which="both", left=False, labelleft=False)
+    # one RA label centred under both ends, and the survey name above them
+    x0, x1 = gs[0, 0].get_position(fig).x0, gs[0, 1].get_position(fig).x1
+    fig.text(0.5 * (x0 + x1), gs[0, 0].get_position(fig).y0 - 0.065, "RA (deg)", fontsize="x-large", ha="center")
+    fig.text(0.5 * (gs[0, 0].get_position(fig).x0 + gs[0, 1].get_position(fig).x1),
+             gs[0, 0].get_position(fig).y1 + 0.012, "SDSS", fontsize=16, fontweight="bold", ha="center")
 
-    # ---------------- DES time ------------------------------------------------------
-    dd = des_plot["dump"]; dsel = des_plot["sim_sel"]
+    # ---- DES time: efficiency and data peak dates per season ---------------------------
+    dd, dsel = des_plot["dump"], des_plot["sim_sel"]
     _time_panel(fig, outer[1, 0], des_plot["seasons"],
-                series=[(dsel.SIM_PEAKMJD.values, dd.PEAKMJD.values, SIM_COLOR, "-", "sim: selected / generated")],
-                data_mjd=des_plot["data_sel"].PKMJD.values, sim_mjd=dsel.SIM_PEAKMJD.values,
-                ylabel_eff="efficiency",
-                # positions missing a season are barely covered edges/gaps (already in f_det)
-                title=f"DES time: no time factor\n{100 * des_rows['des_frac_positions_all_seasons']:.0f}% of "
-                      f"positions see all {des_rows['des_n_seasons']} seasons; the rest are\nbarely covered "
-                      f"edges, already in $f_{{det}}$")
+                series=[(dsel.SIM_PEAKMJD.values, dd.PEAKMJD.values, "navy", "-", "Sim")],
+                data_mjd=des_plot["data_sel"].PKMJD.values, sim_mjd=dsel.SIM_PEAKMJD.values)
 
-    # ---------------- SDSS time -----------------------------------------------------
-    sd = sdss_plot["dump"]; ss = sdss_plot["sim_sel"]; slib = sdss_plot["lib"]
+    # ---- SDSS time: positions observed in the SN's season vs all positions --------------
+    sd, ss, slib = sdss_plot["dump"], sdss_plot["sim_sel"], sdss_plot["lib"]
     windows = sdss_plot["windows"]
-    sd_m = season_index(sd.PEAKMJD, windows) == sd.LIBID.map(slib.season).values
-    ss_m = season_index(ss.SIM_PEAKMJD, windows) == ss.SIM_LIBID.map(slib.season).values
-    spans = [(a - 25, b + 25) for a, b in windows]
-    _time_panel(fig, outer[1, 1], spans,
-                series=[(ss.SIM_PEAKMJD.values[ss_m], sd.PEAKMJD.values[sd_m], SIM_COLOR, "-",
-                         "sim, positions observed\nin the peak's season"),
-                        (ss.SIM_PEAKMJD.values, sd.PEAKMJD.values, SIM2_COLOR, "--", "sim, all positions")],
-                data_mjd=sdss_plot["data_sel"].PKMJD.values, sim_mjd=ss.SIM_PEAKMJD.values,
-                ylabel_eff="efficiency", shade=windows,
-                title=f"SDSS time: each position is observed in one season only\n"
-                      f"real / sim exposure = {rs['sdss_real_exposure_yr']:.3f} / {rs['sdss_sim_exposure_yr']:.3f} yr"
-                      f" = {rs['sdss_time_factor']:.3f}   (shaded: generation windows)")
+    sd_match = season_index(sd.PEAKMJD, windows) == sd.LIBID.map(slib.season).values
+    ss_match = season_index(ss.SIM_PEAKMJD, windows) == ss.SIM_LIBID.map(slib.season).values
+    _time_panel(fig, outer[1, 1], [(a - 25, b + 25) for a, b in windows],
+                series=[(ss.SIM_PEAKMJD.values[ss_match], sd.PEAKMJD.values[sd_match], "navy", "-",
+                         "Sim, observed season"),
+                        (ss.SIM_PEAKMJD.values, sd.PEAKMJD.values, "maroon", "--", "Sim, all")],
+                data_mjd=sdss_plot["data_sel"].PKMJD.values, sim_mjd=ss.SIM_PEAKMJD.values)
 
-    fig.savefig(outpath, dpi=200, bbox_inches="tight")
+    fig.savefig(outpath, bbox_inches="tight")
     plt.close(fig)
 
 
