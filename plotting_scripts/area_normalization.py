@@ -463,7 +463,7 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
     LaurenNicePlots()
     fig = plt.figure(figsize=(12, 9), dpi=200)
     outer = gridspec.GridSpec(2, 2, figure=fig, width_ratios=(1, 1.2), height_ratios=(1.15, 1),
-                              wspace=0.45, hspace=0.6)
+                              wspace=0.42, hspace=0.22)
 
     # ---- DES sky: SIMLIB positions on the focal plane, all 10 fields overlaid ----------
     # colour = detected / generated at that position, relative to fully covered positions
@@ -482,12 +482,12 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
     cen = lib.groupby("CCDNUM")[["u", "v"]].median()
     dead = {2: (cen.loc[1] + cen.loc[3]) / 2, 61: (cen.loc[60] + cen.loc[62]) / 2,
             31: cen.loc[30] + (cen.loc[30] - cen.loc[29])}
-    label_at = {2: (0.75, 1.15), 61: (0.75, -1.15), 31: (1.0, 0.95)}
+    label_at = {2: (0.75, 1.15), 61: (0.85, -1.2), 31: (1.0, 0.95)}
     for k, pos in dead.items():
         ax.annotate(f"dead CCD {k}", (pos.u, pos.v), xytext=label_at[k], ha="center", va="center", fontsize=8,
                     arrowprops=dict(arrowstyle="-", color="black", lw=0.6))
     ax.set_aspect("equal")
-    ax.set_xlim(-1.3, 1.3); ax.set_ylim(-1.3, 1.3)
+    ax.set_xlim(-1.3, 1.3); ax.set_ylim(-1.85, 1.3)   # extra room at the bottom for the key
     ax.set_xlabel(r"$\Delta$RA (deg)"); ax.set_ylabel(r"$\Delta$Dec (deg)")
     ax.set_title("DES", fontsize=16, fontweight="bold")
     cb = fig.colorbar(sc, ax=ax, fraction=0.045, pad=0.03, label="Relative efficiency")
@@ -495,11 +495,12 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
     r = des_rows
     ax.legend(handles=[
         Line2D([], [], ls="", marker="o", ms=6, color="0.7",
-               label=f"SIMLIB positions: {r['des_area_represented_deg2']:.1f} deg$^2$"),
+               label=f"SIMLIB: {r['des_area_represented_deg2']:.1f} deg$^2$"),
         Line2D([], [], ls="", marker="o", ms=4, color="navy",
-               label=f"Positions with detected sim SNe Ia: {r['des_effective_detected_deg2']:.1f} deg$^2$ effective"),
-        Line2D([], [], ls="", label=f"Sim SNe Ia generated for {r['des_solid_angle_deg2']:.1f} deg$^2$"),
-    ], fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.17), frameon=False, handletextpad=0.3)
+               label=f"Detected sim SNe Ia: {r['des_effective_detected_deg2']:.1f} deg$^2$ (effective)"),
+        Line2D([], [], ls="", label=f"Sim SNe Ia generated for: {r['des_solid_angle_deg2']:.1f} deg$^2$"),
+    ], fontsize=7, loc="lower left", frameon=False, handletextpad=0.3, borderaxespad=0.3)
+    ax.set_yticks([-1, -0.5, 0, 0.5, 1])
 
     # ---- SDSS sky: the two ends of Stripe 82, Dilday RA cut dashed ---------------------
     slib, ssel, sdat = sdss_plot["lib"], sdss_plot["sim_sel"], sdss_plot["data_sel"]
@@ -517,29 +518,33 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
         ax.scatter(x[hit], slib.DEC[hit], c=srel[hit], s=6, cmap="Blues", vmin=-0.3, vmax=1, lw=0, rasterized=True)
         ax.plot(wrap_ra(sdat.RA), sdat.DEC, "o", ms=3, color="black")
         ax.axvline(cut, color="maroon", ls="--", lw=1.2)
-        ax.set_xlim(lo, hi); ax.set_ylim(-1.5, 1.5); ax.set_xticks(ticks)
+        ax.set_xlim(lo, hi); ax.set_ylim(-2.45, 1.45); ax.set_xticks(ticks)
+        ax.set_yticks([-1, -0.5, 0, 0.5, 1])   # room at the bottom for the key
         if j == 0:
             ax.set_ylabel("Dec (deg)")
+            # one RA label for both halves: centred between them (axes coords of the west half)
+            ax.set_xlabel("RA (deg)")
+            ax.xaxis.set_label_coords(1.025, -0.1)
             ax.spines["right"].set_visible(False)
             ax.tick_params(axis="y", which="both", right=False)
             rs = sdss_rows
             ax.legend(handles=[
                 Line2D([], [], ls="", marker="o", ms=6, color="0.7",
-                       label=f"SIMLIB positions: {rs['sdss_simlib_sr']:.3f} sr"),
-                Line2D([], [], ls="", marker="o", ms=4, color="navy", label="Positions with detected sim SNe Ia"),
-                Line2D([], [], ls="", label=f"Sim SNe Ia generated for {rs['sdss_solid_angle_sr']:.3f} sr "
-                                            f"({rs['sdss_sim_sr_in_ra']:.4f} sr inside cut)"),
+                       label=f"SIMLIB: {rs['sdss_simlib_sr']:.3f} sr"),
+                Line2D([], [], ls="", marker="o", ms=4, color="navy", label="Detected sim SNe Ia"),
+                Line2D([], [], ls="", label=f"Generated for: {rs['sdss_solid_angle_sr']:.3f} sr "
+                                            f"({rs['sdss_sim_sr_in_ra']:.4f} sr in cut)"),
                 Line2D([], [], ls="", marker="o", ms=4, color="black", label="Data"),
                 Line2D([], [], color="maroon", ls="--",
-                       label=f"RA cut: real sky inside {rs['sdss_real_sr_in_ra']:.4f} sr"),
-            ], fontsize=8, loc="upper center", bbox_to_anchor=(1.02, -0.27), ncol=2, frameon=False,
-                handletextpad=0.3)
+                       label=f"RA cut; real sky in cut: {rs['sdss_real_sr_in_ra']:.4f} sr"),
+            ], fontsize=7, loc="lower left", ncol=2, frameon=True, facecolor="white", edgecolor="none",
+                framealpha=1, handletextpad=0.3, borderaxespad=0.3, columnspacing=1.0)
+            ax.set_zorder(5)
         else:
             ax.spines["left"].set_visible(False)
             ax.tick_params(axis="y", which="both", left=False, labelleft=False)
     # one RA label centred under both ends, and the survey name above them
     x0, x1 = gs[0, 0].get_position(fig).x0, gs[0, 1].get_position(fig).x1
-    fig.text(0.5 * (x0 + x1), gs[0, 0].get_position(fig).y0 - 0.065, "RA (deg)", fontsize="x-large", ha="center")
     fig.text(0.5 * (gs[0, 0].get_position(fig).x0 + gs[0, 1].get_position(fig).x1),
              gs[0, 0].get_position(fig).y1 + 0.012, "SDSS", fontsize=16, fontweight="bold", ha="center")
 
