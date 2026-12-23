@@ -1,0 +1,6 @@
+PARENT_CONFIG: test_config_DES_SDSS_master.yml
+DES:
+  FIT_OPTIONS:
+    Z_BINS: 7
+    MIN_Z: 0.05
+    MAX_Z: 0.35

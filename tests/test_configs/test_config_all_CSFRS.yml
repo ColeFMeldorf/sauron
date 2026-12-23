@@ -1,0 +1,9 @@
+# Power-law DTD regression test: inherits everything from the master, swapping RATE_FUNCTION for a DTD + CSFR.
+PARENT_CONFIG: test_config_DES_SDSS_master.yml
+FIT_OPTIONS:
+  RATE_FUNCTION: null  # runner raises if both DTD and RATE_FUNCTION are set
+  DTD: power_law
+  CSFR:
+    - B13
+    - S20
+    - L08

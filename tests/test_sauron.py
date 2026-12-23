@@ -1496,8 +1496,13 @@ save = True, outpath = pathlib.Path(__file__).parent / "test_plots/coverage_scat
     sub_two_sigma = np.where(product_2 < sigma_2)
 
 
-    plt.hist(product_2, bins=10, density=True, alpha=0.7, color='navy', label='Observed')
-    x = np.linspace(0, 14, 100)
+    chi2_max = 8
+    bins = np.arange(0, chi2_max + 1)  # width 1
+    # Normalized by all realizations, so any beyond chi2_max (not drawn) don't inflate the bins that are drawn
+    plt.hist(product_2, bins=bins, weights=np.full(len(product_2), 1 / len(product_2)), alpha=0.7, color='navy',
+             label='Observed')
+    print(f"Realizations with chi2 > {chi2_max} (not drawn):", np.sum(product_2 > chi2_max))
+    x = np.linspace(0, chi2_max, 100)
     # Dof = 6, 8 bins - 2 fitted parameters
     plt.plot(x, scipy_chi2.pdf(x, 2), color='maroon', linestyle='dashed', label='Expected')
     #plt.axvline(sigma_1, color='maroon', linestyle='dashed', linewidth=1)
@@ -1505,12 +1510,14 @@ save = True, outpath = pathlib.Path(__file__).parent / "test_plots/coverage_scat
     plt.legend()
     plt.xlabel("$\\chi^2$ statistic")
     plt.ylabel("Density")
-    plt.ylim(0, 0.4)
+    plt.xlim(0, chi2_max)
+    plt.ylim(0, 0.5)  # the expected curve starts at 0.5
 
     plt.subplots_adjust(wspace=0.35)
 
     plt.suptitle("Coverage Test for Rate Recovery", y=0.95)
 
+    plt.tight_layout()  # otherwise the x-axis labels are cut off at the bottom of the figure
     if save:
         plt.savefig(outpath)
     else:

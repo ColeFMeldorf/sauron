@@ -213,3 +213,7 @@ __marimo__/
 *old*
 sauron_out/
 misc_datafiles/
+# PDF copies of sauron's diagnostic plots
+/summary_plot.pdf
+/plots/*.pdf
+/debug_plots/*.pdf

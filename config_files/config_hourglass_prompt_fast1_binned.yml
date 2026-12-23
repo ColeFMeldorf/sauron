@@ -1,0 +1,15 @@
+# Fig 15: binned (non-parametric) rate on the same data and denominator as config_hourglass_prompt_fast1.yml
+# (CFM_HG2_PROMPT_FAST1 v0001 + CFM_HOURGLASS2_WITHSYS denominator). The binned DTD is then inverted from it in
+# plotting_scripts/run_all_fig_scripts.py (binned_dtd_plot).
+PARENT_CONFIG: config_hourglass_prompt_fast1.yml
+
+FIT_OPTIONS:
+  RATE_FUNCTION: non_parametric_histogram
+  DTD: null  # the parent fits the prompt-fraction DTD; a binned rate replaces it
+  CSFR: null
+
+HOURGLASS:
+  FIT_OPTIONS:
+    # 16, not the 24 of config_hourglass_prompt_binned.yml: with the rate applied at true z (eff_ij fix, 2026-12-10),
+    # 24 bins leave the z~2.64 bin unconstrained (pinned at the fit bound), which breaks the DTD inversion.
+    Z_BINS: 16

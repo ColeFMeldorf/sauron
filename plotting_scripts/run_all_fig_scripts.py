@@ -11,7 +11,7 @@ import pandas as pd
 from matplotlib import pyplot as plt
 import time
 from tests.test_sauron import sauron_coverage_scatterplot
-from plotting import LaurenNicePlots
+from plotting import LaurenNicePlots, save_png_and_pdf
 from scipy.optimize import nnls
 from scipy.linalg import solve_triangular
 from scipy import stats as scipy_stats
@@ -42,9 +42,10 @@ APLUSB_CONFIG = "/home/colefmeldorf/sauron/tests/test_configs/test_config_AplusB
 #     "PIP_D5YR_RATEPZ_NEWCC_SIM_NOMINAL_DATADESSIM_IA-0001/FITOPT000.FITRES.gz"
 # SDSS_DATALIKE_SIM = "/project2/rkessler/SURVEYS/ROMAN/USERS/cmeldorf/CFM-SDSS-JH8/5_MERGE/"\
 #     "MERGE_SDSSFIT_SDSS/output/PIP_CFM-SDSS-JH8_SDSS-0001/FITOPT000.FITRES.gz"
+# fig 13 before 2026-12-17 (fig_13_old)
 HOURGLASS_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_photoz.yml"
-# fig 13's config on the CFM_HOURGLASS2_WITHSYS sims (repaired SCONE model)
-HOURGLASS_WITHSYS_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_photoz_withsys.yml"
+# fig 13: the same on the CFM_HOURGLASS2_WITHSYS sims (repaired SCONE model), with the 2026-12-17 LCFIT top-up
+HOURGLASS_WITHSYS_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_photoz_withsys_topup.yml"
 HOURGLASS_PROMPT_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt.yml"
 HOURGLASS_PROMPT_BINNED_CONFIG = "/home/colefmeldorf/sauron/config_files/config_hourglass_prompt_binned.yml"
 # fig 14's config, but on every realization (DATA_ALL wildcard, as in the binned config)
@@ -77,8 +78,8 @@ def fetch_from_path_and_check_new(path, starttime, caller):
     os.makedirs(generated_figures_dir, exist_ok=True)
     new_path = generated_figures_dir / os.path.basename(path)
     # Check that the new path isn't already existing
-    if "summary_plot.png" in str(new_path):
-        new_path = str(new_path).split(".png")[0] + "_" + caller + ".png"
+    if new_path.stem == "summary_plot":
+        new_path = new_path.with_stem(f"summary_plot_{caller}")
         print(f"That path exists! Using {new_path} instead")
 
     os.rename(path, new_path)
@@ -106,8 +107,9 @@ def run_a_cmd(config_path, files_to_get, extra_args=()):
     if returncode != 0:
         raise RuntimeError(f"Command failed with exit code {returncode}; full output in {log_path}")
     print(f"Successfully ran {get_function_name()}")
-    for f in files_to_get:
-        fetch_from_path_and_check_new(outpath / f, starttime, caller)
+    for f in files_to_get:  # sauron saves each of these .png files as a .pdf too
+        for suffix in (".png", ".pdf"):
+            fetch_from_path_and_check_new((outpath / f).with_suffix(suffix), starttime, caller)
 
     return outpath
 
@@ -281,7 +283,7 @@ def phot_redshift_plot(config_file, survey, base_path_sim):
     #plt.tight_layout()
     plt.suptitle("DES Photometric Redshift Performance Compared to Simulation", y = 1.02)
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
-    plt.savefig(generated_figures_dir / f"photometric_redshift_performance_{survey}.png", bbox_inches='tight')
+    save_png_and_pdf(plt.gcf(), generated_figures_dir / f"photometric_redshift_performance_{survey}.png", bbox_inches='tight')
 
 
 def fetch_binned_rate_data(starttime):
@@ -342,7 +344,7 @@ def binned_rate_plot(starttime):
 
     plt.title("Binned Volumetric Rate Comparison between SDSS and DES", fontsize = 16, y=1.08)
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
-    plt.savefig(generated_figures_dir / "binned_rate_comparison.png")
+    save_png_and_pdf(plt.gcf(), generated_figures_dir / "binned_rate_comparison.png")
 
 
 def turnover_power_law(z, x, z_turn=1):
@@ -442,7 +444,7 @@ def binned_rate_hourglass(df, z_bins=None, tag="", n_drop_high=0, show_predicted
     plt.suptitle("Roman Forecast vs. S20 Data Compendium ", fontsize = 16)
     plt.tight_layout()
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
-    plt.savefig(generated_figures_dir / f"roman_forecast_vs_s20_data_compendium{tag}.png")
+    save_png_and_pdf(plt.gcf(), generated_figures_dir / f"roman_forecast_vs_s20_data_compendium{tag}.png")
 
 
 from dtd_functions import (csfr_double_power_law_uncorrected, build_response_matrix, recover_dtd,
@@ -641,7 +643,7 @@ def binned_dtd_plot(df, config_path=HOURGLASS_PROMPT_FAST1_BINNED_CONFIG, realiz
 
     plt.legend(fontsize=6, loc="lower left")
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
-    plt.savefig(generated_figures_dir / "roman_forecast_binned_dtd.png", bbox_inches="tight")
+    save_png_and_pdf(plt.gcf(), generated_figures_dir / "roman_forecast_binned_dtd.png", bbox_inches="tight")
     print("saved to", generated_figures_dir / "roman_forecast_binned_dtd.png")
 
 
@@ -734,7 +736,7 @@ def realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=
 
     fig.tight_layout()
     outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "realizations_fig14_fig15.png"
-    fig.savefig(outpath, bbox_inches="tight")
+    save_png_and_pdf(fig, outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
     return outpath
@@ -917,7 +919,7 @@ def fig_3_point_5(prob_thresh=0.5, config_path=SDSS_PLUS_DES_RATE_CONFIG, tag=""
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
     outname = generated_figures_dir / f"data_vs_sim_DES_SDSS{tag}.png"
-    plt.savefig(outname)
+    save_png_and_pdf(plt.gcf(), outname)
     plt.close()
     print(f"Saved {outname}")
 
@@ -1004,7 +1006,7 @@ def cc_decontamination_plot(config_path=SDSS_PLUS_DES_COVERAGE_CONFIG, prob_thre
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
     outname = generated_figures_dir / "cc_decontamination_accuracy.png"
-    plt.savefig(outname)
+    save_png_and_pdf(plt.gcf(), outname)
     plt.close()
     pd.concat(rows, ignore_index=True).to_csv(OUTPUT_DIR / "cc_decontamination_accuracy.csv", index=False)
     print(f"Saved {outname}")
@@ -1025,8 +1027,9 @@ def fig_4_and_6():
 
     df = pd.read_csv(outpath)
     df = df[df["survey"].str.contains("combined")]
-    sauron_coverage_scatterplot(df,
-    outpath=generated_figures_dir / "test_coverage_sys_scatter_SDSS_plus_DES.png")
+    outpath = generated_figures_dir / "test_coverage_sys_scatter_SDSS_plus_DES.png"
+    sauron_coverage_scatterplot(df, outpath=outpath)
+    plt.savefig(outpath.with_suffix(".pdf"))  # the function only saves the PNG and leaves its figure open
 
     cc_decontamination_plot(SDSS_PLUS_DES_COVERAGE_CONFIG)
 
@@ -1073,7 +1076,9 @@ def sys_error_contributions(table):
     pieces add linearly. Each light-curve fit option and cut variation is its own systematic. The SCONE threshold and
     the CC rates have several variations averaged into one covariance term, so their |delta| is the 1 sigma of that
     term, sqrt(sum weight * delta^2)."""
-    table = table.assign(variation=table["variation"].replace(FITOPT_LABELS))
+    table = table.assign(variation=table["variation"].replace(FITOPT_LABELS)
+                         # the upper FITPROB limit (1000) is not a real cut, so only show the lower one
+                         .str.replace(r"^FITPROB: ([^,]+), .*$", r"FITPROB > \1", regex=True))
     size2 = {}
     for systematic, prefix in (("fitopt", ""), ("cuts", "Cut "), ("prob_thresh", ""), ("cc_rate", "")):
         rows = table[table["systematic"] == systematic]
@@ -1102,10 +1107,12 @@ def sys_error_breakdown_plot(deltas_path):
         bins = rows.drop_duplicates("z_bin").sort_values("z_bin")
         z_centers = 0.5 * (bins["z_min"] + bins["z_max"]).to_numpy()
         width = 0.8 * (bins["z_max"] - bins["z_min"]).to_numpy()
-        bottom = np.zeros(len(z_centers))
-        for name, color in zip(pieces, colors):
-            ax.bar(z_centers, pieces[name], width=width, bottom=bottom, color=color, ec="white", lw=0.5, label=name)
-            bottom += pieces[name].to_numpy()
+        top = np.zeros(len(z_centers))
+        # Each bar runs from 0 to the top of its level, behind the levels below it, so that PDF viewers don't show
+        # thin white seams between levels.
+        for i, (name, color) in enumerate(zip(pieces, colors)):
+            top += pieces[name].to_numpy()
+            ax.bar(z_centers, top, width=width, color=color, lw=0, label=name, zorder=1 - 0.01 * i)
         for z, err in zip(z_centers, total):
             ax.annotate(f"{err:.1f}", (z, err), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=9)
         ax.set_ylim(0, 1.45 * total.max())  # room for the legend
@@ -1118,10 +1125,9 @@ def sys_error_breakdown_plot(deltas_path):
 
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
-    for ext in ("pdf", "png"):
-        outname = generated_figures_dir / f"sys_error_breakdown.{ext}"
-        fig.savefig(outname)
-        print(f"Saved {outname}")
+    outname = generated_figures_dir / "sys_error_breakdown.png"
+    save_png_and_pdf(fig, outname)
+    print(f"Saved {outname} and .pdf")
     plt.close(fig)
 
 
@@ -1134,20 +1140,21 @@ def fig_12():
 
 
 def fig_13():
+    """Roman rate forecast on the 20 CFM_HOURGLASS2_WITHSYS realizations (LCFIT top-up included), with their independent
+    10-unit denominator. The default since 2026-12-17; fig_13_old is the previous version."""
+    outpath = run_a_cmd(HOURGLASS_WITHSYS_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
+    df = pd.read_csv(outpath)
+    # The two highest bins (z = 2.56, 2.72) are fit but not plotted: z = 2.56 scatters by >50% across realizations.
+    binned_rate_hourglass(df, z_bins=_hourglass_z_edges(HOURGLASS_WITHSYS_CONFIG, df), n_drop_high=2,
+                          show_predicted=True)
+
+
+def fig_13_old():
+    """fig 13 before 2026-12-17, on the CFM_HOURGLASS2 sims (since wiped, so no LCFIT top-up). Its denominator is the sum
+    of its own 14 data realizations. Outputs are tagged, so fig 13's files are not overwritten."""
     outpath = run_a_cmd(HOURGLASS_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
     df = pd.read_csv(outpath)
-    # z bins from the config (16 bins); the old default of binned_rate_hourglass (np.linspace(0.2, 2.8, 16), i.e.
-    # 15 bins) plotted only the first 15 rates, at the wrong redshifts. The two highest bins (z = 2.56, 2.72) are left
-    # out of the plot: since the eff_ij fix the z = 2.56 bin scatters by ~90% across realizations.
-    binned_rate_hourglass(df, z_bins=_hourglass_z_edges(HOURGLASS_CONFIG, df), n_drop_high=2)
-
-
-def fig_13_withsys():
-    """fig 13 on the CFM_HOURGLASS2_WITHSYS sims. Outputs are tagged, so fig 13's files are not overwritten."""
-    outpath = run_a_cmd(HOURGLASS_WITHSYS_CONFIG, ["/home/colefmeldorf/sauron/summary_plot.png"])
-    fit_opts = load_config(HOURGLASS_WITHSYS_CONFIG)["HOURGLASS"]["FIT_OPTIONS"]
-    z_bins = np.linspace(fit_opts["MIN_Z"], fit_opts["MAX_Z"], fit_opts["Z_BINS"] + 1)
-    binned_rate_hourglass(pd.read_csv(outpath), z_bins=z_bins, tag="_withsys", n_drop_high=2, show_predicted=True)
+    binned_rate_hourglass(df, z_bins=_hourglass_z_edges(HOURGLASS_CONFIG, df), tag="_old", n_drop_high=2)
 
 
 def fig_14():
@@ -1276,7 +1283,7 @@ def withsys20_realizations_plot(df14, df15, eta_true=1.38e-4, fP_true=0.59, tau_
 
     fig.tight_layout()
     outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "realizations_fig14_fig15_withsys20.png"
-    fig.savefig(outpath, bbox_inches="tight")
+    save_png_and_pdf(fig, outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
 
@@ -1316,10 +1323,10 @@ def fig_14_15_withsys20(rerun=True):
 
 
 # Figs 14 and 15, Roman alone and Roman + DES + SDSS, over the 20 prompt realizations of each survey. With systematics
-# (built-in SCONE-threshold + CC for all, cut systematics for DES and SDSS) but no non-fiducial FITOPT.
+# (built-in SCONE-threshold + CC and cut systematics for all three surveys) but no non-fiducial FITOPT.
 HOURGLASS_DES_SDSS_FIG14_CONFIG = "/home/colefmeldorf/sauron/config_files/config_prompt_fig14_roman_des_sdss.yml"
 HOURGLASS_DES_SDSS_FIG15_CONFIG = "/home/colefmeldorf/sauron/config_files/config_prompt_fig15_roman_des_sdss.yml"
-COMBINED_SAMPLES = (("HOURGLASS", "Roman", "C0", "o"), ("combined", "Roman + DES + SDSS", "C3", "s"))
+COMBINED_SAMPLES = (("HOURGLASS", "Roman", "C0", "o"), ("combined", "Roman + DES + SDSS", "maroon", "s"))
 COMBINED_FIG15_SURVEYS = ("HOURGLASS", "DES", "SDSS")  # surveys whose binned rates go into the combined DTD
 
 
@@ -1336,7 +1343,7 @@ def _mean_with_two_errors(ax, x, y, x_eom, y_eom, x_one, y_one, color, marker, l
     scatter across realizations would miss the systematics, which shift every realization alike).
     x errors may be None."""
     ax.errorbar(x, y, xerr=x_one, yerr=y_one, fmt="none", ecolor=color, lw=0.9, alpha=0.55, capsize=0, zorder=3)
-    ax.errorbar(x, y, xerr=x_eom, yerr=y_eom, fmt=marker, ms=5, color=color, mec="k", mew=0.5, lw=2.2,
+    ax.errorbar(x, y, xerr=x_eom, yerr=y_eom, fmt=marker, ms=5, color=color, mec=color, mew=0.5, lw=2.2,
                 capsize=3, capthick=1.5, zorder=5, label=label)
 
 
@@ -1419,7 +1426,7 @@ def fig_14_combined_plot(df14, eta_true=1.38e-4, fP_true=0.59):
     ax.legend(handles=handles + _error_key_handles() + [ellipse_key], fontsize=6, loc="lower left")
     fig.tight_layout()
     outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "fig14_roman_vs_combined.png"
-    fig.savefig(outpath, bbox_inches="tight")
+    save_png_and_pdf(fig, outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
     return pd.DataFrame(summary)
@@ -1555,7 +1562,7 @@ def fig_15_combined_plot(df15, eta_true=1.38e-4, fP_true=0.59, tau_edges_Gyr=(0.
     axr.set_xlabel("Delay time (Gyr)")
     axr.set_ylabel("Residual from\ntruth [%]")
     outpath = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR / "fig15_roman_vs_combined.png"
-    fig.savefig(outpath, bbox_inches="tight")
+    save_png_and_pdf(fig, outpath, bbox_inches="tight")
     plt.close(fig)
     print("saved to", outpath)
     return pd.DataFrame(summary)
@@ -1571,7 +1578,7 @@ def fig_15_combined():
 
 def fig_14_15_combined(rerun=True):
     """Figs 14 and 15, mean over the 20 prompt realizations for Roman alone and Roman + DES + SDSS. Systematics: the
-    built-in SCONE-threshold and CC terms for all surveys, cut systematics for DES and SDSS, no non-fiducial FITOPT
+    built-in SCONE-threshold and CC terms and cut systematics for all surveys, no non-fiducial FITOPT
     (see the configs). rerun=False replots from
     OUTPUT_DIR/fig_1{4,5}_combined.csv. Writes OUTPUT_DIR/fig_14_15_combined_summary.csv."""
     if rerun:
@@ -1732,7 +1739,7 @@ def figure_XX(prob_thresh=0.5):
     generated_figures_dir = pathlib.Path(__file__).parent / FIG_OUTPUT_DIR
     os.makedirs(generated_figures_dir, exist_ok=True)
     outname = generated_figures_dir / "spec_confirmed_CC_decontamination.png"
-    plt.savefig(outname)
+    save_png_and_pdf(plt.gcf(), outname)
     plt.close()
     for survey in surveys:
         results[survey]["table"].to_csv(OUTPUT_DIR / f"spec_confirmed_CC_decontamination_{survey}.csv", index=False)
@@ -1777,7 +1784,8 @@ FIGURE_FUNCTIONS = {
     "11": [fig_11],
     "12": [fig_12],
     "13": [fig_13],
-    "13_withsys": [fig_13_withsys],
+    "13_withsys": [fig_13],  # same as 13 since 2026-12-17
+    "13_old": [fig_13_old],
     "14": [fig_14],
     "15": [fig_15],
     "14_15": [fig_14_15_realizations],

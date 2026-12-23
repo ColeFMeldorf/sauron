@@ -222,9 +222,12 @@ def _csfr_table_macros(df, prefix, survey, columns):
 # ---------------------------------------------------------------------------------------------------------------
 CUT_FLOW_LOG = "fig_10.log"
 CUT_FLOW_SURVEYS = ["DES", "SDSS"]
+# They are NEVT_ALL and NEVT_LC_CUTS of FITOPT000 in the MERGE.LOG of the LCFIT runs that fig_10's config uses:
+#   DES:  D5YR_RATEPZ_SDSSSYNC_LCFITTEST, MERGE_Dsys_SM_DATADESSMP
+#   SDSS: CFM-SDSS-1016MASK-FITTEST, MERGE_SDSSFIT3_DATASDSS (SDSS_allCandidates+BOSS_PK20MSK)
 MANUAL_CUT_FLOW = {  # {macro suffix: {survey: count}}, from SNANA
-    "total": {"DES": 19706, "SDSS": 10258},
-    "inicuts": {"DES": 11903, "SDSS": 8889},
+    "total": {"DES": 19706, "SDSS": 8398},
+    "inicuts": {"DES": 11903, "SDSS": 7631},
 }
 # (table label, macro suffix, how to find the row in sauron's cut-flow table: "manual", "first",
 #  "last_cut" = after the last CUTS column, "z" = fit z range, "scone" = PROB_SCONE threshold)
@@ -315,6 +318,42 @@ def _cut_flow_macros(output_dir):
     return lines
 
 
+# Spectroscopically confirmed sample (figure_XX): true vs. predicted SNe Ia per redshift bin, from the CSVs it writes.
+SPEC_CONFIRMED_CSV = "spec_confirmed_CC_decontamination_{survey}.csv"
+SPEC_CONFIRMED_SURVEYS = ["DES", "SDSS"]
+
+
+def _spec_confirmed_macros(output_dir):
+    r"""\SpecConfirmedTable and \SpecConfirmedTableRows: true and sauron-predicted SNe Ia per redshift bin, DES and SDSS
+    side by side. The surveys have different redshift bins, so each has its own redshift column and the shorter one is
+    padded with empty cells. The last row is the total."""
+    columns, lines = [], ["% Spectroscopically confirmed SNe (Ia + CC): spectroscopic vs. predicted SNe Ia per redshift bin.",
+                          "% Predicted: after the cuts, the SCONE cut and the bias correction. DES and SDSS bins differ, so",
+                          "% the two halves of a row are not the same redshift."]
+    for survey in SPEC_CONFIRMED_SURVEYS:
+        csv_path = pathlib.Path(output_dir) / SPEC_CONFIRMED_CSV.format(survey=survey)
+        if not csv_path.exists():
+            print(f"Skipping spec-confirmed table in LaTeX results: {csv_path.name} not found (run figure XX)")
+            return []
+        df = pd.read_csv(csv_path)
+        lines.append(f"% From {csv_path.name} (last modified "
+                     f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(csv_path)))})")
+        edges = np.append(df["z_lo"], df["z_hi"].iloc[-1])
+        dec = 2 if np.allclose(edges, np.round(edges, 2)) else 3
+        columns.append(([f"${r.z_lo:.{dec}f}$--${r.z_hi:.{dec}f}$ & {r.N_Ia_true:.0f} & {r.N_Ia_pred:.1f}"
+                         for r in df.itertuples()],
+                        f"Total & {df['N_Ia_true'].sum():.0f} & {df['N_Ia_pred'].sum():.1f}"))
+    n_rows = max(len(rows) for rows, _ in columns)
+    body = [" & ".join(rows[i] if i < len(rows) else " & & " for rows, _ in columns) + r" \\" for i in range(n_rows)]
+    body += [r"\hline", " & ".join(total for _, total in columns) + r" \\"]
+    rows_macro = "\n  ".join(body)
+    header = " & ".join(f"$z$ & Spectroscopic {s} Ia & Sauron predicted {s} Ia" for s in SPEC_CONFIRMED_SURVEYS) + r" \\"
+    table = ("\\begin{tabular}{" + "lrr" * len(columns) + "}\n  \\hline\\hline\n  " + header + "\n  \\hline\n  "
+             + rows_macro + "\n  \\hline\\hline\n\\end{tabular}")
+    return lines + [f"\\newcommand{{\\SpecConfirmedTableRows}}{{\n  {rows_macro}}}",
+                    f"\\newcommand{{\\SpecConfirmedTable}}{{{table}}}", ""]
+
+
 # Figure 15 (binned DTD): mean over the prompt realizations, from the summary that fig_14_15_combined writes.
 BINNED_DTD_SUMMARY = "fig_14_15_combined_summary.csv"
 BINNED_DTD_SAMPLES = [("Roman", "Roman"), ("Roman + DES + SDSS", "RomanDESSDSS")]  # (sample in the csv, macro tag)
@@ -349,6 +388,32 @@ def _binned_dtd_macros(output_dir):
                       f"\\newcommand{{\\BinnedDTD{name}{tag}}}"
                       f"{{$({value / norm:.2f} \\pm {err / norm:.2f}) \\times 10^{{{exponent}}}$}}",
                       f"\\newcommand{{\\BinnedDTD{name}Pct{tag}}}{{{pct:.{0 if pct >= 9.95 else 1}f}\\%}}"]
+    return lines + [""]
+
+
+def _prompt_fraction_pct_macros(output_dir):
+    r"""\PromptFPPct<sample> and \PromptEtaPct<sample>: percentage errors on f_P and eta_Ia in figure 14
+    (fig14_roman_vs_combined), to one decimal. Same samples and definition of the error as the figure 15 macros."""
+    csv_path = pathlib.Path(output_dir) / BINNED_DTD_SUMMARY
+    if not csv_path.exists():
+        return []  # _binned_dtd_macros reports the missing file
+    df = pd.read_csv(csv_path)
+    df = df[df["figure"] == 14]
+    lines = [f"% Figure 14, prompt-fraction DTD fit, from {BINNED_DTD_SUMMARY} (last modified "
+             f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(csv_path)))})",
+             "% Percentage error: typical error of ONE realization (median reported stat + sys) / mean over the",
+             "% realizations, not the error on the mean."]
+    for sample, tag in BINNED_DTD_SAMPLES:
+        for name, quantity in (("FP", "f_P"), ("Eta", "eta_Ia_x1e4")):
+            rows = df[(df["sample"] == sample) & (df["quantity"] == quantity)]
+            if len(rows) != 1:
+                raise ValueError(f"{csv_path}: expected one figure 14 row for {sample} {quantity}, got {len(rows)}")
+            row = rows.iloc[0]
+            pct = 100 * float(row["median_reported_error"]) / float(row["mean"])
+            if not (np.isfinite(pct) and pct > 0):
+                raise ValueError(f"{csv_path}: no reported error for {sample} {quantity}; re-run fig_14_15_combined")
+            lines += [f"% {sample}, {quantity.removesuffix('_x1e4')}, {int(row['n_realizations'])} realizations",
+                      f"\\newcommand{{\\Prompt{name}Pct{tag}}}{{{pct:.1f}\\%}}"]
     return lines + [""]
 
 
@@ -392,6 +457,7 @@ def write_latex_results(output_dir, sn_counts=None, prob_thresh=0.5, path=None):
         lines += ["% SN counts unavailable", ""]
 
     lines += _cut_flow_macros(output_dir)
+    lines += _spec_confirmed_macros(output_dir)
 
     for csv_name, prefix, params in LATEX_RESULT_SOURCES:
         csv_path = output_dir / csv_name
@@ -425,6 +491,7 @@ def write_latex_results(output_dir, sn_counts=None, prob_thresh=0.5, path=None):
                 lines += _csfr_table_macros(df, *LATEX_TABLE_SOURCES[csv_name])
         lines.append("")
 
+    lines += _prompt_fraction_pct_macros(output_dir)
     lines += _binned_dtd_macros(output_dir)
 
     _archive_previous(path)
