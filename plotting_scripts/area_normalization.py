@@ -472,12 +472,9 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
     plateau = eff[lib["cov"] >= 0.9].groupby(lib.FIELD).mean()
     rel = (eff / lib.FIELD.map(plateau)).clip(0, 1)
     ax = fig.add_subplot(outer[0, 0])
-    # every SIMLIB position in grey; positions where simulated SNe Ia are detected drawn over it in
-    # blue (vmin < 0 keeps the lowest efficiencies visibly blue against the grey)
-    ax.scatter(lib.u, lib.v, s=7, color="0.7", lw=0, rasterized=True)
-    hit = (lib.det > 0).values
-    sc = ax.scatter(lib.u[hit], lib.v[hit], c=rel[hit], s=1.5, cmap="Blues", vmin=-0.3, vmax=1, lw=0,
-                    rasterized=True)
+    # every simulated sky position, coloured by its efficiency relative to fully live sky
+    # (vmin < 0 keeps zero-efficiency positions visible as pale blue on the white background)
+    sc = ax.scatter(lib.u, lib.v, c=rel, s=1.5, cmap="Blues", vmin=-0.3, vmax=1, lw=0, rasterized=True)
     # dead CCDs have no SIMLIB positions; place each label using the neighbouring CCDs' centres
     cen = lib.groupby("CCDNUM")[["u", "v"]].median()
     dead = {2: (cen.loc[1] + cen.loc[3]) / 2, 61: (cen.loc[60] + cen.loc[62]) / 2,
@@ -493,13 +490,13 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
     cb = fig.colorbar(sc, ax=ax, fraction=0.045, pad=0.03, label="Relative efficiency")
     cb.ax.set_ylim(0, 1)
     r = des_rows
+    # the numbers of the text: generated area x f_det = sim live area, vs Lasker's live area
     ax.legend(handles=[
-        Line2D([], [], ls="", marker="o", ms=6, color="0.7",
-               label=f"SIMLIB: {r['des_area_represented_deg2']:.1f} deg$^2$"),
-        Line2D([], [], ls="", marker="o", ms=4, color="navy",
-               label=f"Detected sim SNe Ia: {r['des_effective_detected_deg2']:.1f} deg$^2$ (effective)"),
-        Line2D([], [], ls="", label=f"Sim SNe Ia generated for: {r['des_solid_angle_deg2']:.1f} deg$^2$"),
-    ], fontsize=7, loc="lower left", frameon=False, handletextpad=0.3, borderaxespad=0.3)
+        Line2D([], [], ls="", label=f"Generated for: {r['des_solid_angle_deg2']:.1f} deg$^2$"),
+        Line2D([], [], ls="", label=rf"$\times\ f_{{\rm det}} = {r['des_fdet_detect']:.3f}$"
+                                   rf" $\rightarrow$ sim live: {r['des_solid_angle_deg2'] * r['des_fdet_detect']:.1f} deg$^2$"),
+        Line2D([], [], ls="", label=f"Real live (Lasker): {r['des_lasker_live_deg2']:.1f} deg$^2$"),
+    ], fontsize=7, loc="lower left", frameon=False, handlelength=0, handletextpad=0, borderaxespad=0.3)
     ax.set_yticks([-1, -0.5, 0, 0.5, 1])
 
     # ---- SDSS sky: the two ends of Stripe 82, Dilday RA cut dashed ---------------------
@@ -513,9 +510,7 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
     ends = ((-62, -42, (-60, -55, -50, -45), DILDAY_RA_RANGE[0]), (44, 62, (45, 50, 55, 60), DILDAY_RA_RANGE[1]))
     for j, (lo, hi, ticks, cut) in enumerate(ends):
         ax = fig.add_subplot(gs[0, j])
-        hit = (seff > 0).values
-        ax.scatter(x, slib.DEC, s=22, color="0.7", lw=0, rasterized=True)
-        ax.scatter(x[hit], slib.DEC[hit], c=srel[hit], s=6, cmap="Blues", vmin=-0.3, vmax=1, lw=0, rasterized=True)
+        ax.scatter(x, slib.DEC, c=srel, s=8, cmap="Blues", vmin=-0.3, vmax=1, lw=0, rasterized=True)
         ax.plot(wrap_ra(sdat.RA), sdat.DEC, "o", ms=3, color="black")
         ax.axvline(cut, color="maroon", ls="--", lw=1.2)
         ax.set_xlim(lo, hi); ax.set_ylim(-2.45, 1.45); ax.set_xticks(ticks)
@@ -529,9 +524,7 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
             ax.tick_params(axis="y", which="both", right=False)
             rs = sdss_rows
             ax.legend(handles=[
-                Line2D([], [], ls="", marker="o", ms=6, color="0.7",
-                       label=f"SIMLIB: {rs['sdss_simlib_sr']:.3f} sr"),
-                Line2D([], [], ls="", marker="o", ms=4, color="navy", label="Detected sim SNe Ia"),
+                Line2D([], [], ls="", marker="o", ms=4, color="steelblue", label="Sim positions (efficiency)"),
                 Line2D([], [], ls="", label=f"Generated for: {rs['sdss_solid_angle_sr']:.3f} sr "
                                             f"({rs['sdss_sim_sr_in_ra']:.4f} sr in cut)"),
                 Line2D([], [], ls="", marker="o", ms=4, color="black", label="Data"),
