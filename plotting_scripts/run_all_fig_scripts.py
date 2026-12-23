@@ -1076,7 +1076,9 @@ def sys_error_contributions(table):
     pieces add linearly. Each light-curve fit option and cut variation is its own systematic. The SCONE threshold and
     the CC rates have several variations averaged into one covariance term, so their |delta| is the 1 sigma of that
     term, sqrt(sum weight * delta^2)."""
-    table = table.assign(variation=table["variation"].replace(FITOPT_LABELS))
+    table = table.assign(variation=table["variation"].replace(FITOPT_LABELS)
+                         # the upper FITPROB limit (1000) is not a real cut, so only show the lower one
+                         .str.replace(r"^FITPROB: ([^,]+), .*$", r"FITPROB > \1", regex=True))
     size2 = {}
     for systematic, prefix in (("fitopt", ""), ("cuts", "Cut "), ("prob_thresh", ""), ("cc_rate", "")):
         rows = table[table["systematic"] == systematic]
@@ -1105,10 +1107,12 @@ def sys_error_breakdown_plot(deltas_path):
         bins = rows.drop_duplicates("z_bin").sort_values("z_bin")
         z_centers = 0.5 * (bins["z_min"] + bins["z_max"]).to_numpy()
         width = 0.8 * (bins["z_max"] - bins["z_min"]).to_numpy()
-        bottom = np.zeros(len(z_centers))
-        for name, color in zip(pieces, colors):
-            ax.bar(z_centers, pieces[name], width=width, bottom=bottom, color=color, ec="white", lw=0.5, label=name)
-            bottom += pieces[name].to_numpy()
+        top = np.zeros(len(z_centers))
+        # Each bar runs from 0 to the top of its level, behind the levels below it, so that PDF viewers don't show
+        # thin white seams between levels.
+        for i, (name, color) in enumerate(zip(pieces, colors)):
+            top += pieces[name].to_numpy()
+            ax.bar(z_centers, top, width=width, color=color, lw=0, label=name, zorder=1 - 0.01 * i)
         for z, err in zip(z_centers, total):
             ax.annotate(f"{err:.1f}", (z, err), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=9)
         ax.set_ylim(0, 1.45 * total.max())  # room for the legend
