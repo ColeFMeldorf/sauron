@@ -860,6 +860,19 @@ def test_apply_cut():
         runner.apply_cuts(survey)
 
 
+def test_ra_subset(tmp_path):
+    """RA in SUBSET must use the RA column (not HOST_RA) and treat 0..360 and -180..180 files the same way."""
+    from SN_dataset import SN_dataset
+    ra = np.array([-55.0, -51.0, -10.0, 0.0, 30.0, 57.0, 59.0])
+    for name, values in (("wrapped", ra), ("unwrapped", ra % 360)):
+        path = tmp_path / f"{name}.csv"
+        pd.DataFrame({"zHD": 0.2, "zHDERR": 0.01, "RA": values, "HOST_RA": 0.0}).to_csv(path, index=False)
+        dataset = SN_dataset(str(path), "all", data_name="SDSS_DATA_ALL_1",
+                             survey_dict={"SUBSET": {"RA": "-51, 57"}, "DATA_ALL": {"ZCOL": "zHD"}})
+        dataset.apply_cut("RA", -51, 57)
+        np.testing.assert_allclose(dataset.df["RA"], [-51, -10, 0, 30, 57])
+
+
 def test_des_data_regression():
     """Regression test on real DES data with photo-z to ensure Sauron output is unchanged."""
     outpath = pathlib.Path(__file__).parent / "test_output/test_desdatareg_output.csv"

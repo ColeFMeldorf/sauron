@@ -139,6 +139,10 @@ class SN_dataset:
             if submitted_subset_cols is not None:
                 for col_sub, col_actual in zip(submitted_subset_cols, self.actual_subset_cols):
                     df = df.rename(columns={col_actual: col_sub})
+                    # RA is stored as 0..360 in some files and -180..180 in others. A SUBSET range that starts below
+                    # zero (e.g. Stripe 82, "-51, 57") needs the latter everywhere.
+                    if col_sub == "RA" and float(str(subsets[col_sub]).split(",")[0]) < 0:
+                        df[col_sub] = (df[col_sub].astype(float) + 180.0) % 360.0 - 180.0
 
             self.sntype = sntype
             if self.sntype not in ["IA", "CC", "all"]:
@@ -441,7 +445,8 @@ class SN_dataset:
         all_good_subset_cols = []
         if subset_cols is not None:
             for scol in subset_cols:
-                potential_cols = [col for col in all_cols if scol in col]
+                # An exact match wins, so that e.g. RA isn't confused with HOST_RA or RADIUS_POP.
+                potential_cols = [scol] if scol in all_cols else [col for col in all_cols if scol in col]
                 if len(potential_cols) == 0:
                     raise ValueError(f"Couldn't find any column with {scol} in it for subsetting in {self.data_name}! Available columns: {all_cols}")
                 elif len(potential_cols) > 1:
