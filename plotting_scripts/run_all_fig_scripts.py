@@ -21,6 +21,7 @@ from funcs import bin_average_nodes
 from types import SimpleNamespace
 sys.path.insert(0, str(pathlib.Path(__file__).parent))  # so latex_results is found however this is launched
 import latex_results
+import area_normalization  # DES/SDSS live-area and season normalization (figure + numbers)
 
 from tests.test_sauron import (SDSS_ONLY_RATE_CONFIG, DES_ONLY_RATE_CONFIG, SDSS_PLUS_DES_COVERAGE_CONFIG,
                                 SDSS_PLUS_DES_RATE_CONFIG)
@@ -1760,6 +1761,17 @@ def write_latex_results(prob_thresh=0.5):
     return latex_results.write_latex_results(OUTPUT_DIR, sn_counts=sn_counts, prob_thresh=prob_thresh)
 
 
+def fig_area_normalization():
+    """DES and SDSS area/time normalization (AREA_FRAC) figure and numbers.
+
+    Draws generated_figures_fresh/area_normalization.png (sky and time panels for DES and SDSS) and writes every
+    number behind it to output/area_normalization_numbers.csv. See area_normalization.py for the method."""
+    area_normalization.make_area_normalization_figure(
+        SDSS_PLUS_DES_RATE_CONFIG,
+        fig_dir=pathlib.Path(__file__).parent / FIG_OUTPUT_DIR,
+        out_dir=OUTPUT_DIR)
+
+
 # Figure 2 is a diagram. Map each figure label to the function(s) that produce it.
 # Some functions make several figures, so they appear under more than one label.
 FIGURE_FUNCTIONS = {
@@ -1784,6 +1796,7 @@ FIGURE_FUNCTIONS = {
     "14_15_withsys20": [fig_14_15_withsys20],
     "14_15_combined": [fig_14_15_combined],
     "XX": [figure_XX],
+    "area": [fig_area_normalization],
 }
 
 ALL_FIG_FUNCTIONS = [
@@ -1803,6 +1816,7 @@ ALL_FIG_FUNCTIONS = [
     fig_14_15_withsys20,
     fig_14_15_combined,
     figure_XX,
+    fig_area_normalization,
 ]
 
 

@@ -13,7 +13,9 @@ SDSS:
     MAX_Z: 0.35
     CC_ARE_SEPARATE: false
     F_NORM: 0.02
-    AREA_FRAC: 0.98
+    # 0.98 (Dilday bright-star/variable masking) x 1.155 (sky: 0.08277 sr real / 0.0717 sr generated within the RA
+    # SUBSET below) x 1.044 (live time). Only valid together with the RA SUBSET. See plotting_scripts/area_normalization.py
+    AREA_FRAC: 1.182
     FIDUCIAL_FITOPT: 0  # griz 3500 A SDSSFIT3 nominal (CFM-SDSS-1016MASK-FITTEST); was 5 = u-band SDSSFIT FITOPT005
     SYSTEMATIC_FITOPTS:
       - NAME: SDSS2_F001
@@ -22,6 +24,8 @@ SDSS:
       - NAME: SDSS2_F003
         SIM_ALL: /scratch/midway2/rkessler/PIPPIN_OUTPUT/CFM-SDSS-1016MASK-FITTEST/5_MERGE/MERGE_SDSSFIT3_SDSS_BCOR/output/PIP_CFM-SDSS-1016MASK-ALLRUNS_SDSS_BCOR/FITOPT003.FITRES.gz
         DATA_ALL: /scratch/midway2/rkessler/PIPPIN_OUTPUT/CFM-SDSS-1016MASK-FITTEST/5_MERGE/MERGE_SDSSFIT3_DATASDSS/output/SDSS_allCandidates+BOSS_PK20MSK/FITOPT003.FITRES.gz
+  SUBSET:
+    RA: -51, 57  # Dilday et al. range; applied to data, SIM and DUMP
   CUTS:
     x1: -3, 3
     c: -0.3, 0.3
@@ -55,7 +59,9 @@ DES:
     MIN_Z: 0.1
     MAX_Z: 0.9
     F_NORM: 0.02
-    AREA_FRAC: 0.826
+    # Lasker et al. live area 22.9 deg^2 / simulated live area 23.5 deg^2 (26.9 generated x f_det 0.874).
+    # Lasker's own 0.826 double counts the chip gaps and dead CCDs that our sim already loses.
+    AREA_FRAC: 0.973
     # Matched to the SDSS fitopts (SALT3 priors / NBINt only; model, wavelength range and filters stay DES).
     #   fiducial    = *_SM FITOPT000:       PRIOR_MJDSIG 5,  PRIOR_MUERRSCALE 3, NBINt 1  (= SDSS fiducial, SDSSFIT FITOPT005)
     #   DES_F002    = *_SM FITOPT002:       PRIOR_MJDSIG 10, PRIOR_MUERRSCALE 3, NBINt 1  (= SDSS2_F001)
