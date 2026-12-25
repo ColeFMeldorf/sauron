@@ -47,6 +47,11 @@ SDSS (area and time)
       season) / exposure the sim implies (GENRANGE_PEAKMJD span x overall efficiency).
     AREA_FRAC = 0.98 x area x time.
 
+Live days (both surveys): (days) x (fraction of the SNe peaking in them that are selected).  "Real" uses only SNe
+placed on positions observed in the season they peak in; "sim" uses all SNe and the full time span the sim is
+normalized to.  Their ratio is the time factor.  For DES it is 1 (the sim has neither SDSS problem); positions
+with < 10% of their field's coverage are chip gaps, which f_det already accounts for, and are left out.
+
 Run standalone (from the repo root, with the sauron env):
     python plotting_scripts/area_normalization.py
 or through run_all_fig_scripts.py:  python plotting_scripts/run_all_fig_scripts.py area
@@ -198,6 +203,50 @@ def seasons_from_mjds(mjds, min_gap=60):
     return list(zip(starts.astype(float), ends.astype(float)))
 
 
+def generation_windows(info):
+    """Peak-date windows SNANA generates in: GENRANGE_PEAKMJD minus the GENSKIP_PEAKMJD gaps of the SIMLIB header.
+    (SNANA's normalization ignores the gaps: it always uses the full GENRANGE_PEAKMJD.)"""
+    lo, hi = info["peakmjd_range"]
+    skips = []
+    for line in open(info["simlib"]):
+        if line.startswith("LIBID:"):
+            break
+        if line.startswith("GENSKIP_PEAKMJD:"):
+            skips.append(tuple(float(x) for x in line.split()[1:3]))
+    windows = []
+    for a, b in sorted(skips):
+        windows.append((lo, a))
+        lo = b
+    return windows + [(lo, hi)]
+
+
+def live_days(gen_mjd, gen_matched, sel_mjd, sel_matched, intervals, t_norm):
+    """Live days of the real survey and of the sim (see the module docstring).
+
+    gen_mjd, sel_mjd : peak dates of generated / selected sim SNe Ia
+    gen_matched, sel_matched : True if the SN's position is observed in the season of its peak
+    intervals : (start, end) of each season's generated peak dates
+    t_norm : days the sim's number of SNe is normalized to
+    Returns a dict with the totals, efficiencies, and cumulative curves real(t), sim(t).
+    """
+    g, k = season_index(gen_mjd, intervals), season_index(sel_mjd, intervals)
+    n = len(intervals)
+    n_gen = np.array([((g == i) & gen_matched).sum() for i in range(n)])
+    n_sel = np.array([((k == i) & sel_matched).sum() for i in range(n)])
+    days = np.array([b - a for a, b in intervals])
+    sorted_matched = [np.sort(sel_mjd[(k == i) & sel_matched]) for i in range(n)]
+    sorted_all = np.sort(sel_mjd)
+
+    def real(t):
+        return sum(days[i] * np.searchsorted(sorted_matched[i], t, side="right") / n_gen[i] for i in range(n))
+
+    def sim(t):
+        return t_norm * np.searchsorted(sorted_all, t, side="right") / len(gen_mjd)
+
+    return dict(real_days=float(days @ (n_sel / n_gen)), sim_days=float(t_norm * len(sel_mjd) / len(gen_mjd)),
+                eff_matched=n_sel / n_gen, eff_all=len(sel_mjd) / len(gen_mjd), real=real, sim=sim)
+
+
 def season_index(mjd, seasons, pad=0.0):
     """Index of the season containing each MJD (-1 if none)."""
     mjd = np.asarray(mjd, float)
@@ -226,7 +275,7 @@ def des_numbers(cfg):
     lib = parse_simlib(info["simlib"]).copy()
     dump = read_snana_table(dump_path, ["GENTYPE", "LIBID", "PEAKMJD", "FLAG_ACCEPT", "GENZ"])
     sim = read_snana_table(_first_path(des["SIM_IA"]),
-                           ["SIM_LIBID", "SIM_PEAKMJD", "SIM_GENTYPE", "x1", "c", "FITPROB", "zHD"])
+                           ["SIM_LIBID", "SIM_PEAKMJD", "SIM_GENTYPE", "SIM_ZCMB", "x1", "c", "FITPROB", "zHD"])
     data = read_snana_table(_first_path(des["DATA_ALL"]), ["PKMJD", "x1", "c", "FITPROB", "zHD", "RA", "DEC"])
 
     sa_deg2 = info["solid_angle_sr"] * DEG2_PER_SR
@@ -276,7 +325,21 @@ def des_numbers(cfg):
 
     # ---- seasons: is every position observed in every season? -------------------------
     seasons = seasons_from_mjds(np.concatenate(lib.mjds.values))
-    n_seasons_obs = np.array([len(set(season_index(m, seasons)) - {-1}) for m in lib.mjds])
+    observed = np.array([np.isin(range(len(seasons)), season_index(m, seasons)) for m in lib.mjds])
+    n_seasons_obs = observed.sum(axis=1)
+
+    # ---- time: same live-day comparison as SDSS, outside the chip gaps ----------------
+    lo, hi = info["peakmjd_range"]
+    mid = [lo] + [(a[1] + b[0]) / 2 for a, b in zip(seasons[:-1], seasons[1:])] + [hi]
+    intervals = list(zip(mid[:-1], mid[1:]))    # DES generates peaks between seasons too: split at mid-gap
+    if generation_windows(info) != [(lo, hi)]:
+        raise ValueError("The DES SIMLIB has GENSKIP_PEAKMJD gaps; the live-day intervals must exclude them.")
+    covered = lib.index[lib["cov"] >= 0.1]
+    d = dump[dump.GENZ.between(zlo, zhi) & dump.LIBID.isin(covered)]
+    s = sim_sel[sim_sel.SIM_ZCMB.between(zlo, zhi) & sim_sel.SIM_LIBID.isin(covered)]
+    matched = lambda libid, mjd: observed[lib.index.get_indexer(libid), season_index(mjd, intervals)]
+    live = live_days(d.PEAKMJD.values, matched(d.LIBID, d.PEAKMJD), s.SIM_PEAKMJD.values,
+                     matched(s.SIM_LIBID, s.SIM_PEAKMJD), intervals, hi - lo)
 
     rows = dict(
         des_solid_angle_sr=info["solid_angle_sr"],
@@ -287,6 +350,9 @@ def des_numbers(cfg):
         des_area_represented_deg2=represented,
         des_n_seasons=len(seasons),
         des_frac_positions_all_seasons=float((n_seasons_obs == len(seasons)).mean()),
+        des_real_live_days=live["real_days"],
+        des_sim_live_days=live["sim_days"],
+        des_time_factor=live["real_days"] / live["sim_days"],
         des_lasker_live_deg2=LASKER_LIVE_DEG2,
         des_lasker_factor=LASKER_LIVE_DEG2 / LASKER_NOMINAL_DEG2,
     )
@@ -301,7 +367,8 @@ def des_numbers(cfg):
     rows["des_area_frac_nominal"] = rows["des_area_frac_detect"]
 
     plot = dict(lib=lib, dump=dump, sim_sel=sim_sel[sim_sel.zHD.between(zlo, zhi)],
-                data_sel=data_sel[data_sel.zHD.between(zlo, zhi)], seasons=seasons, info=info)
+                data_sel=data_sel[data_sel.zHD.between(zlo, zhi)], seasons=seasons, info=info,
+                live=live, time_gen=d, time_sel=s)
     return rows, plot
 
 
@@ -347,9 +414,8 @@ def sdss_numbers(cfg):
                 east_pred=((xs > ra_hi) & zs).sum() * scale, east_obs=int(((xd > ra_hi) & zd).sum()))
 
     # ---- time --------------------------------------------------------------------
-    # generation windows: the sim only generates peaks in these (clustered peak dates)
-    windows = seasons_from_mjds(np.floor(dump.PEAKMJD.values).astype(int), min_gap=30)
-    win_years = np.array([b - a for a, b in windows]) / 365.25
+    # generation windows: the sim only generates peaks in these
+    windows = generation_windows(info)
     # season of each SIMLIB position = the season holding most of its epochs
     lib_seasons = seasons_from_mjds(np.concatenate(lib.mjds.values))
     lib["season"] = [np.bincount(season_index(m, lib_seasons) + 1, minlength=len(lib_seasons) + 1)[1:].argmax()
@@ -360,14 +426,9 @@ def sdss_numbers(cfg):
     s = sim_sel[in_ra(sim_sel.RA) & sim_sel.SIM_ZCMB.between(zlo, zhi)]
     d_win, d_lib = season_index(d.PEAKMJD, windows), d.LIBID.map(lib.season).values
     s_win, s_lib = season_index(s.SIM_PEAKMJD, windows), s.SIM_LIBID.map(lib.season).values
-    # efficiency on positions observed in the season of the SN's peak
-    eff_matched = np.array([((s_win == i) & (s_lib == i)).sum() / ((d_win == i) & (d_lib == i)).sum()
-                            for i in range(len(windows))])
-    eff_all = len(s) / len(d)
-    t_sim = (info["peakmjd_range"][1] - info["peakmjd_range"][0]) / 365.25
-    real_exposure = float(win_years @ eff_matched)          # yr, every position observed every season
-    sim_exposure = t_sim * eff_all                          # yr the sim's normalization implies
-    time_factor = real_exposure / sim_exposure
+    live = live_days(d.PEAKMJD.values, d_win == d_lib, s.SIM_PEAKMJD.values, s_win == s_lib, windows,
+                     info["peakmjd_range"][1] - info["peakmjd_range"][0])
+    time_factor = live["real_days"] / live["sim_days"]
 
     # sky the SDSS SIMLIB positions cover: RA extent x Dec extent of the positions
     lx = wrap_ra(lib.RA)
@@ -385,38 +446,40 @@ def sdss_numbers(cfg):
         sdss_positions_multi_season=n_multi,
         sdss_frac_sim_ia_on_unobserved_season=1 - float((d_win == d_lib).mean()),
         sdss_gen_window_days="/".join(f"{a:.0f}-{b:.0f}" for a, b in windows),
-        sdss_eff_matched=" / ".join(f"{e:.4f}" for e in eff_matched),
-        sdss_eff_all=eff_all,
-        sdss_sim_time_yr=t_sim,
-        sdss_real_exposure_yr=real_exposure,
-        sdss_sim_exposure_yr=sim_exposure,
+        sdss_window_days=sum(b - a for a, b in windows),
+        sdss_eff_matched=" / ".join(f"{e:.4f}" for e in live["eff_matched"]),
+        sdss_eff_all=live["eff_all"],
+        sdss_norm_days=info["peakmjd_range"][1] - info["peakmjd_range"][0],
+        sdss_real_live_days=live["real_days"],
+        sdss_sim_live_days=live["sim_days"],
         sdss_time_factor=time_factor,
         sdss_area_frac_total=DILDAY_MASK_FRAC * area_factor * time_factor,
         sdss_west_edge_pred=edge["west_pred"], sdss_west_edge_obs=edge["west_obs"],
         sdss_east_edge_pred=edge["east_pred"], sdss_east_edge_obs=edge["east_obs"],
     )
     plot = dict(lib=lib, dump=dump[dump.GENZ.between(zlo, zhi)], sim_sel=sim_sel[zs], data_sel=data_sel[zd],
-                windows=windows, info=info)
+                windows=windows, info=info, live=live, time_gen=d, time_sel=s,
+                time_data=data_sel[zd & in_ra(data_sel.RA)])
     return rows, plot
 
 
 # ==================================================================================
 # Figure (paper style: same as the other run_all_fig_scripts figures)
 # ==================================================================================
-def _season_axes(fig, subspec, spans, height_ratios=(2, 1)):
-    """A broken time axis: one column per season (width ∝ season length), two rows
-    (efficiency on top, peak-date counts below). Inner spines and tick labels are hidden."""
-    gs = gridspec.GridSpecFromSubplotSpec(2, len(spans), subplot_spec=subspec, width_ratios=[b - a for a, b in spans],
+def _season_axes(fig, subspec, spans, height_ratios=(1.5, 1.5, 1)):
+    """A broken time axis: one column per season (width ∝ season length), three rows (efficiency,
+    cumulative live days, peak-date counts). Inner spines and tick labels are hidden."""
+    gs = gridspec.GridSpecFromSubplotSpec(3, len(spans), subplot_spec=subspec, width_ratios=[b - a for a, b in spans],
                                           height_ratios=height_ratios, wspace=0.05, hspace=0.05)
     top = [fig.add_subplot(gs[0, i]) for i in range(len(spans))]
-    bot = [fig.add_subplot(gs[1, i], sharex=top[i]) for i in range(len(spans))]
-    for ax in top[1:]:
-        ax.sharey(top[0])
-    for ax in bot[1:]:
-        ax.sharey(bot[0])
+    mid = [fig.add_subplot(gs[1, i], sharex=top[i]) for i in range(len(spans))]
+    bot = [fig.add_subplot(gs[2, i], sharex=top[i]) for i in range(len(spans))]
+    for row in (top, mid, bot):
+        for ax in row[1:]:
+            ax.sharey(row[0])
     last = len(spans) - 1
     for i, (a, b) in enumerate(spans):
-        for ax in (top[i], bot[i]):
+        for ax in (top[i], mid[i], bot[i]):
             ax.set_xlim(a, b)
             ax.set_xticks([int(round((a + b) / 2 / 10) * 10)])
             ax.tick_params(axis="x", which="minor", bottom=False, top=False)
@@ -427,13 +490,15 @@ def _season_axes(fig, subspec, spans, height_ratios=(2, 1)):
                 ax.spines["right"].set_visible(False)
                 ax.tick_params(axis="y", which="both", right=False)
         top[i].tick_params(labelbottom=False)
-    return top, bot
+        mid[i].tick_params(labelbottom=False)
+    return top, mid, bot
 
 
-def _time_panel(fig, subspec, spans, series, data_mjd, sim_mjd, step=10):
-    """Top: simulated efficiency vs peak date. Bottom: data peak dates (points) and the
+def _time_panel(fig, subspec, spans, series, live, data_mjd, sim_mjd, step=10):
+    """Top: simulated efficiency vs peak date. Middle: cumulative live days of the real survey and
+    the sim; the ratio of their end points is the time factor. Bottom: data peak dates (points) and the
     simulated selected sample scaled to the data (line)."""
-    top, bot = _season_axes(fig, subspec, spans)
+    top, mid, bot = _season_axes(fig, subspec, spans)
     edges = np.arange(np.floor(spans[0][0] / step) * step, spans[-1][1] + step, step)
     centres = (edges[1:] + edges[:-1]) / 2
     n_data = np.histogram(data_mjd, edges)[0]
@@ -443,27 +508,38 @@ def _time_panel(fig, subspec, spans, series, data_mjd, sim_mjd, step=10):
             n_num, n_den = np.histogram(num, edges)[0], np.histogram(den, edges)[0]
             eff = np.where(n_den > 0, n_num / np.maximum(n_den, 1), np.nan)
             top[i].plot(centres, eff, color=color, ls=ls, lw=1.5, label=label if i == 0 else None)
-        bot[i].plot(centres, n_sim, color="navy", lw=1.5, label="Sim (scaled)" if i == 0 else None)
+        t = np.linspace(*spans[i], 400)
+        mid[i].plot(t, live["real"](t), color="navy", lw=1.5,
+                    label=f"Real: {live['real_days']:.1f} d" if i == 0 else None)
+        mid[i].plot(t, live["sim"](t), color="maroon", ls="--", lw=1.5,
+                    label=f"Sim: {live['sim_days']:.1f} d" if i == 0 else None)
+        bot[i].plot(centres, n_sim, color="maroon", lw=1.5, label="Sim (scaled)" if i == 0 else None)
         shown = n_data > 0
         bot[i].errorbar(centres[shown], n_data[shown], yerr=np.sqrt(n_data[shown]), fmt="o", ms=2.5, lw=0.8,
                         color="black", label="Data" if i == 0 else None)
     top[0].set_ylim(0, 1.3 * np.nanmax([l.get_ydata() for a in top for l in a.lines]))
     bot[0].set_ylim(0, 1.5 * max(n_data.max(), np.nanmax(n_sim)))
+    mid[0].set_ylim(0, 1.45 * live["real_days"])
+    mid[-1].text(0.88, 0.12, f"Real / Sim = {live['real_days'] / live['sim_days']:.3f}", fontsize=8,
+                 transform=mid[-1].transAxes, ha="right")
     top[0].set_ylabel("Efficiency")
+    mid[0].set_ylabel("Live days")
     bot[0].set_ylabel(f"N / {step} d")
     bot[len(spans) // 2].set_xlabel("Peak MJD")
     # the legends sit in the first season column but spill over the next ones: draw it on top
-    for ax in (top[0], bot[0]):
+    mid[-1].set_zorder(5)
+    for ax in (top[0], mid[0], bot[0]):
         ax.set_zorder(5)
         ax.legend(fontsize=8, loc="upper left", ncol=2, frameon=False)
-    return top, bot
+    fig.align_ylabels([top[0], mid[0], bot[0]])
+    return top, mid, bot
 
 
 def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
     LaurenNicePlots()
-    fig = plt.figure(figsize=(12, 9), dpi=200)
-    outer = gridspec.GridSpec(2, 2, figure=fig, width_ratios=(1, 1.2), height_ratios=(1.15, 1),
-                              wspace=0.42, hspace=0.22)
+    fig = plt.figure(figsize=(12, 11), dpi=200)
+    outer = gridspec.GridSpec(2, 2, figure=fig, width_ratios=(1, 1.2), height_ratios=(1, 1.25),
+                              wspace=0.42, hspace=0.2)
 
     # ---- DES sky: SIMLIB positions on the focal plane, all 10 fields overlaid ----------
     # colour = detected / generated at that position, relative to fully covered positions
@@ -542,13 +618,14 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
              gs[0, 0].get_position(fig).y1 + 0.012, "SDSS", fontsize=16, fontweight="bold", ha="center")
 
     # ---- DES time: efficiency and data peak dates per season ---------------------------
-    dd, dsel = des_plot["dump"], des_plot["sim_sel"]
+    dd, dsel = des_plot["time_gen"], des_plot["time_sel"]
     _time_panel(fig, outer[1, 0], des_plot["seasons"],
-                series=[(dsel.SIM_PEAKMJD.values, dd.PEAKMJD.values, "navy", "-", "Sim")],
+                series=[(dsel.SIM_PEAKMJD.values, dd.PEAKMJD.values, "maroon", "-", "Sim")],
+                live=des_plot["live"],
                 data_mjd=des_plot["data_sel"].PKMJD.values, sim_mjd=dsel.SIM_PEAKMJD.values)
 
     # ---- SDSS time: positions observed in the SN's season vs all positions --------------
-    sd, ss, slib = sdss_plot["dump"], sdss_plot["sim_sel"], sdss_plot["lib"]
+    sd, ss, slib = sdss_plot["time_gen"], sdss_plot["time_sel"], sdss_plot["lib"]
     windows = sdss_plot["windows"]
     sd_match = season_index(sd.PEAKMJD, windows) == sd.LIBID.map(slib.season).values
     ss_match = season_index(ss.SIM_PEAKMJD, windows) == ss.SIM_LIBID.map(slib.season).values
@@ -556,7 +633,8 @@ def make_figure(des_rows, des_plot, sdss_rows, sdss_plot, outpath):
                 series=[(ss.SIM_PEAKMJD.values[ss_match], sd.PEAKMJD.values[sd_match], "navy", "-",
                          "Sim, observed season"),
                         (ss.SIM_PEAKMJD.values, sd.PEAKMJD.values, "maroon", "--", "Sim, all")],
-                data_mjd=sdss_plot["data_sel"].PKMJD.values, sim_mjd=ss.SIM_PEAKMJD.values)
+                live=sdss_plot["live"],
+                data_mjd=sdss_plot["time_data"].PKMJD.values, sim_mjd=ss.SIM_PEAKMJD.values)
 
     fig.savefig(outpath, bbox_inches="tight")
     plt.close(fig)
